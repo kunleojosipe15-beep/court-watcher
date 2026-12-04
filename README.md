@@ -57,7 +57,8 @@ Repo → **Actions → Court watcher → Run workflow**, then open the run to se
 ## Settings (top of `court_watcher.py`)
 
 - `VENUES`: reorder to change priority, or delete or comment out venues.
-- `WINDOW_START` / `WINDOW_END`, `HOURS`: your time rule.
+- `DAY_WINDOWS`: time window per day. Currently Saturday 18:00–22:00 and Sunday 16:00–22:00.
+- `HOURS`: block length (2 hours).
 - `WEEKDAYS`: currently `{5, 6}` (Saturdays and Sundays). E.g. `{1, 3}` for Tuesdays and Thursdays.
 - `MAX_PER_WEEK`: currently 2 bookings per week (Mon–Sun). `None` for no limit.
 - `SAME_COURT_ONLY`: set to `False` to accept two different courts.

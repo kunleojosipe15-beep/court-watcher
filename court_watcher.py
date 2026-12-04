@@ -76,9 +76,14 @@ VENUES = [
     # {"name": "King's Cross", "system": "better", "slug": "kings-cross-fitness",
     #  "activities": ["basketball-half-60min"]},
 ]
-WINDOW_START = "16:00"      # earliest start
-WINDOW_END = "21:00"        # latest finish
-HOURS = 2                   # consecutive 60-minute slots
+WINDOW_START = "16:00"      # default earliest start (days not in DAY_WINDOWS)
+WINDOW_END = "21:00"        # default latest finish
+# Per-day time windows: weekday -> (earliest start, latest finish). 5=Sat, 6=Sun
+DAY_WINDOWS = {
+    5: ("18:00", "22:00"),  # Saturday evenings, after 6pm
+    6: ("16:00", "22:00"),  # Sunday evenings, from 4pm
+}
+HOURS = 2                   # length of the block you want
 WEEKDAYS = {5, 6}           # 0=Mon … 6=Sun; currently Saturdays & Sundays
 MAX_PER_WEEK = 2            # at most this many blocks per week (Mon-Sun); None = no limit
 SAME_COURT_ONLY = True      # False = accept two different courts if needed
@@ -222,6 +227,20 @@ def better_slot_url(venue_slug, slot):
             f"/by-time/slot/{start}-{end}/{slot['composite_key']}")
 
 
+def window_for(date):
+    """(earliest start, latest finish) for a YYYY-MM-DD date."""
+    return DAY_WINDOWS.get(dt.date.fromisoformat(date).weekday(), (WINDOW_START, WINDOW_END))
+
+
+def describe_windows():
+    days = "Mon Tue Wed Thu Fri Sat Sun".split()
+    return ", ".join(f"{days[d]} {'-'.join(window_for_weekday(d))}" for d in sorted(WEEKDAYS))
+
+
+def window_for_weekday(wd):
+    return DAY_WINDOWS.get(wd, (WINDOW_START, WINDOW_END))
+
+
 def scan_better(venue, dates):
     """Yield normalised blocks for one Better venue."""
     # Fetch every (date, activity) in parallel - matters during the 10pm race
@@ -235,9 +254,10 @@ def scan_better(venue, dates):
             except Exception as e:
                 log(f"  error reading {venue['name']} {act} {date}: {e}")
                 continue
+            w_start, w_end = window_for(date)
             ok = [s for s in slots
                   if (s.get("action_to_show") or {}).get("status") == "BOOK" and (s.get("spaces") or 0) > 0
-                  and bhm(s)[0] >= WINDOW_START and bhm(s)[1] <= WINDOW_END]
+                  and bhm(s)[0] >= w_start and bhm(s)[1] <= w_end]
             by_start = {}
             for s in ok:
                 by_start.setdefault(bhm(s)[0], []).append(s)
@@ -303,6 +323,7 @@ def scan_places(venue, dates):
         for day in days:
             if day.get("date") not in wanted:
                 continue
+            w_start, w_end = window_for(day["date"])
             for loc in day.get("locations", []):
                 by_start = {}
                 for s in loc.get("slots", []):
@@ -311,7 +332,7 @@ def scan_places(venue, dates):
                     en = (parse_utc(s["endTime"]) + dt.timedelta(seconds=1)).astimezone(LONDON)
                     en = en + dt.timedelta(minutes=(-en.minute) % 60)
                     s["_start"], s["_end"] = f"{st:%H:%M}", f"{en:%H:%M}"
-                    if s.get("status") == "Available" and s["_start"] >= WINDOW_START and s["_end"] <= WINDOW_END:
+                    if s.get("status") == "Available" and s["_start"] >= w_start and s["_end"] <= w_end:
                         by_start.setdefault(s["_start"], []).append(s)
                 blocks = chain_blocks(by_start, lambda s: s["_end"], lambda s: loc["locationNameToDisplay"])
                 for b in blocks:
@@ -515,7 +536,7 @@ def run_once(dry_run=False, systems=None):
     state = load_state()
     found = scan(systems)
     if not found:
-        log(f"No {HOURS}h block between {WINDOW_START} and {WINDOW_END} at any venue.")
+        log(f"No {HOURS}h block at any venue ({describe_windows()}).")
         return
     for blk in found:
         if dry_run:
@@ -540,8 +561,10 @@ def release_times():
         times.append(BETTER_RELEASE)
     if any(v["system"] == "places" for v in VENUES):
         # Places opens each slot at its own start time, 8 days ahead
-        s, e = hm_to_min(WINDOW_START), hm_to_min(WINDOW_END) - 60 * HOURS
-        times += [f"{m // 60:02d}:00" for m in range(s, e + 1, 60)]
+        for wd in WEEKDAYS:
+            ws, we = window_for_weekday(wd)
+            s, e = hm_to_min(ws), hm_to_min(we) - 60 * HOURS
+            times += [f"{m // 60:02d}:00" for m in range(s, e + 1, 60)]
     return sorted(set(times))
 
 
@@ -612,8 +635,9 @@ def main():
     ap.add_argument("--window", help="override time window, e.g. 13:00-16:00")
     ap.add_argument("--no-basket", action="store_true", help="alert only, don't add to basket")
     args = ap.parse_args()
-    if args.window:
+    if args.window:   # one window for every day, overriding DAY_WINDOWS
         WINDOW_START, WINDOW_END = args.window.split("-")
+        DAY_WINDOWS.clear()
     if args.no_basket:
         AUTO_BASKET = False
 
@@ -634,8 +658,8 @@ def main():
     if args.cloud:
         run_cloud()
         return 0
-    log(f"Watching {len(VENUES)} venues for {HOURS}h of basketball between "
-        f"{WINDOW_START}-{WINDOW_END}. Ctrl+C to stop.")
+    log(f"Watching {len(VENUES)} venues for {HOURS}h of basketball ({describe_windows()}). "
+        "Ctrl+C to stop.")
     while True:
         try:
             run_once(systems=burst_systems(current_burst(now_london())))

@@ -88,6 +88,10 @@ WEEKDAYS = {5, 6}           # 0=Mon … 6=Sun; currently Saturdays & Sundays
 MAX_PER_WEEK = 2            # at most this many blocks per week (Mon-Sun); None = no limit
 SAME_COURT_ONLY = True      # False = accept two different courts if needed
 AUTO_BASKET = True          # False = phone alert only
+# Favourite venue: if it has a free block on a day you already have elsewhere,
+# it's still added to your basket and the alert tells you to drop the other one.
+# None = treat every venue the same (first found wins).
+PRIORITY_VENUE = "Score (Leyton)"
 POLL_MINUTES = 10           # normal polling interval in --loop
 # ---------------------------------------------------------------------------
 
@@ -169,6 +173,7 @@ def load_state():
     except Exception:
         state = {}
     state.setdefault("basketed", [])
+    state.setdefault("venues", {})   # date -> venue handled for that date
     return state
 
 
@@ -502,10 +507,14 @@ def do_login():
 
 
 # ----------------------------- main ----------------------------------------
-def handle_match(blk):
+def handle_match(blk, replaces=None):
     desc = describe(blk)
-    log("MATCH: " + desc)
+    log("MATCH: " + desc + (f" (preferred over {replaces})" if replaces else ""))
     extra = f"\n{blk['note']}" if blk["note"] else ""
+    if replaces:
+        swap = (f"\n{blk['venue']} is your first choice. You already have {replaces} "
+                f"that day, so remove or cancel that one.")
+        desc += swap
 
     if blk["system"] != "better" or not AUTO_BASKET:
         alert("Basketball court free - book now!", f"{desc}{extra}\nTap to book.",
@@ -547,6 +556,17 @@ def run_once(dry_run=False, systems=None):
         if dry_run:
             log("MATCH: " + describe(blk) + (f"  [{blk['note']}]" if blk["note"] else ""))
             continue
+        had = state["venues"].get(blk["date"], "another venue")
+        upgrade = (blk["date"] in state["basketed"] and PRIORITY_VENUE
+                   and blk["venue"] == PRIORITY_VENUE and had != PRIORITY_VENUE)
+        if upgrade:
+            # Favourite venue came free on a day already booked elsewhere: take it
+            # (it replaces that booking, so the weekly limit doesn't apply).
+            outcome = handle_match(blk, replaces=had)
+            report["outcomes"].append((blk, outcome))
+            state["venues"][blk["date"]] = blk["venue"]
+            save_state(state)
+            continue
         if blk["date"] in state["basketed"]:
             log(f"Already handled {blk['date']}; skipping ({describe(blk)})")
             report["outcomes"].append((blk, "already_handled"))
@@ -558,6 +578,7 @@ def run_once(dry_run=False, systems=None):
         outcome = handle_match(blk)
         report["outcomes"].append((blk, outcome))
         state["basketed"].append(blk["date"])
+        state["venues"][blk["date"]] = blk["venue"]
         save_state(state)
     return report
 

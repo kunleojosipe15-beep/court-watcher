@@ -15,6 +15,8 @@ Watches London venues for **2 back-to-back hours of basketball court time betwee
 
 Prices are full court. The watcher tries full court first, then half court where a venue offers it.
 It handles only one block per date, and the first venue in the list wins.
+**Score is the favourite.** If a Score block frees up on a day you already have somewhere else, it still goes in
+your basket, and the alert tells you to drop the other booking.
 Talacre (£150.80) and King's Cross (£145) also have evening basketball. They're in the code but switched off.
 
 Battersea uses a different booking system (Places Leisure), so for Battersea you get the alert and a link, and you book
@@ -64,6 +66,7 @@ Repo → **Actions → Court watcher → Run workflow**, then open the run to se
 - `MAX_PER_WEEK`: currently 2 bookings per week (Mon–Sun). `None` for no limit.
 - `SAME_COURT_ONLY`: set to `False` to accept two different courts.
 - `AUTO_BASKET`: set to `False` for phone alerts only.
+- `PRIORITY_VENUE`: the favourite venue that can replace a booking elsewhere (`"Score (Leyton)"`). `None` to turn this off.
 
 ## Good to know
 

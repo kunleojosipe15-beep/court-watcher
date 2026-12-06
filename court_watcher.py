@@ -92,6 +92,12 @@ AUTO_BASKET = True          # False = phone alert only
 # it's still added to your basket and the alert tells you to drop the other one.
 # None = treat every venue the same (first found wins).
 PRIORITY_VENUE = "Score (Leyton)"
+# One-off targets: for this venue on this date, accept a shorter block or a
+# different window than the defaults. Score's only Sunday basketball is a
+# 1-hour half court at 8-9pm, so the normal 2-hour rule can never match it.
+TARGETS = [
+    {"date": "2026-12-13", "venue": "Score (Leyton)", "hours": 1, "window": ("16:00", "22:00")},
+]
 POLL_MINUTES = 10           # normal polling interval in --loop
 # ---------------------------------------------------------------------------
 
@@ -199,9 +205,14 @@ def bhm(s):
     return s["starts_at"]["format_24_hour"], s["ends_at"]["format_24_hour"]
 
 
-def chain_blocks(by_start, end_of, loc_of):
+def target_for(venue_name, date):
+    return next((t for t in TARGETS if t["venue"] == venue_name and t["date"] == date), None)
+
+
+def chain_blocks(by_start, end_of, loc_of, hours=None):
     """Given {start: [slots]} find HOURS-long chains, preferring one court.
     Returns a list of lists of slots."""
+    hours = hours or HOURS
     blocks = []
     for start in sorted(by_start):
         chain = [start]
@@ -211,10 +222,10 @@ def chain_blocks(by_start, end_of, loc_of):
         while True:
             end = end_of(by_start[chain[-1]][0])
             total += hm_to_min(end) - hm_to_min(chain[-1])
-            if total >= HOURS * 60 or end not in by_start:
+            if total >= hours * 60 or end not in by_start:
                 break
             chain.append(end)
-        if total < HOURS * 60:
+        if total < hours * 60:
             continue
         loc_sets = [{loc_of(s): s for s in by_start[t]} for t in chain]
         common = set(loc_sets[0]).intersection(*loc_sets[1:])
@@ -259,14 +270,16 @@ def scan_better(venue, dates):
             except Exception as e:
                 log(f"  error reading {venue['name']} {act} {date}: {e}")
                 continue
-            w_start, w_end = window_for(date)
+            tgt = target_for(venue["name"], date)
+            w_start, w_end = tgt["window"] if tgt else window_for(date)
             ok = [s for s in slots
                   if (s.get("action_to_show") or {}).get("status") == "BOOK" and (s.get("spaces") or 0) > 0
                   and bhm(s)[0] >= w_start and bhm(s)[1] <= w_end]
             by_start = {}
             for s in ok:
                 by_start.setdefault(bhm(s)[0], []).append(s)
-            blocks = chain_blocks(by_start, lambda s: bhm(s)[1], lambda s: s["location"]["id"])
+            blocks = chain_blocks(by_start, lambda s: bhm(s)[1], lambda s: s["location"]["id"],
+                                  hours=tgt["hours"] if tgt else None)
             if blocks:
                 b = blocks[0]
                 yield {
@@ -277,7 +290,7 @@ def scan_better(venue, dates):
                     "court": b[0]["location"]["name"].split(",")[0],
                     "price": sum((s.get("price") or {}).get("raw") or 0 for s in b) / 100,
                     "book_url": better_slot_url(venue["slug"], b[0]),
-                    "slots": b, "note": "",
+                    "slots": b, "note": "Your Score target" if tgt else "",
                 }
                 break   # first activity type (e.g. full court) wins for this date
 
@@ -489,6 +502,20 @@ def basket_better_block(blk):
             return False, f"basket step failed: {e}"
         finally:
             ctx.close()
+
+
+def prelogin(venue_slug):
+    """Log in ahead of a race so the saved session is ready at 10pm."""
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            ctx = open_browser(p)
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            ok = ensure_logged_in(page, venue_slug)
+            ctx.close()
+        log(f"Pre-login to Better: {'ok' if ok else 'failed'}")
+    except Exception as e:
+        log(f"Pre-login error: {e}")
 
 
 def do_login():
@@ -715,8 +742,17 @@ def run_nightly(release):
         record(run_once(systems=systems))
     except Exception as e:
         log(f"error: {e}")
+    opening = (release.date() + dt.timedelta(days=BETTER_DAYS_AHEAD - 1)).isoformat()
+    race = any(t["date"] == opening for t in TARGETS)
+    if race:
+        log(f"Target date {opening} opens tonight: polling every 2s around {release:%H:%M}")
+        if AUTO_BASKET:
+            tv = next(t["venue"] for t in TARGETS if t["date"] == opening)
+            prelogin(next(v["slug"] for v in VENUES if v["name"] == tv))
     while now_london() < end:
-        time.sleep(20 if current_burst(now_london()) else 30)
+        t = now_london()
+        fast = race and release - dt.timedelta(seconds=20) <= t <= release + dt.timedelta(minutes=2)
+        time.sleep(2 if fast else 20 if current_burst(t) else 30)
         try:
             record(run_once(systems=systems))
         except Exception as e:

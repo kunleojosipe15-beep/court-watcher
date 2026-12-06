@@ -66,6 +66,7 @@ Repo → **Actions → Court watcher → Run workflow**, then open the run to se
 - `MAX_PER_WEEK`: currently 2 bookings per week (Mon–Sun). `None` for no limit.
 - `SAME_COURT_ONLY`: set to `False` to accept two different courts.
 - `AUTO_BASKET`: set to `False` for phone alerts only.
+- `TARGETS`: one-off exceptions, e.g. Score on Sun 13 Dec accepts its 1-hour 8-9pm half court. On the night that date opens, the watcher logs in early and checks every 2 seconds around 10pm.
 - `PRIORITY_VENUE`: the favourite venue that can replace a booking elsewhere (`"Score (Leyton)"`). `None` to turn this off.
 
 ## Good to know

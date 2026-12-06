@@ -22,7 +22,7 @@ yourself with a free Places account.
 
 ## When it checks
 
-- **Better venues** release each day 6 days ahead at **22:00**. The watcher polls every 20 seconds from 21:59 to 22:08.
+- **Better venues** release each day 6 days ahead at **22:00**. The watcher polls every 20 seconds from 21:59 to about 22:04.
 - **Every night** you get a ntfy alert at **9:55pm** ("Court scan starts at 10pm") and a summary by **10:05pm**: how many 2-hour blocks it found and which (if any) it added to your basket.
 - **Battersea** releases each slot **8 days ahead at that slot's own time**. For example, the 18:00 slot on 30 Nov opened at 18:00 on 22 Nov.
   The watcher polls through 16:00, 17:00, 18:00 and 19:00 each day. For a 4–6pm block, the 5pm hour opens an hour after the 4pm one.

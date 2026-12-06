@@ -9,6 +9,11 @@ on:
     # Near a release the script stays and polls through it; otherwise it
     # checks once and exits.
     - cron: "48 14-21 * * *"
+    # Nightly 10pm scan: start at 21:20 London (20:20 UTC in summer, 21:20 UTC
+    # in winter) so GitHub's occasional start delays don't make it miss the
+    # 9:55pm "scan starting" alert. The script waits until 9:55pm, polls
+    # through the release and sends a summary by 10:05pm.
+    - cron: "20 20,21 * * *"
   workflow_dispatch: {}   # "Run workflow" button for manual runs
 
 permissions:
@@ -21,7 +26,7 @@ concurrency:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 

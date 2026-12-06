@@ -510,7 +510,7 @@ def handle_match(blk):
     if blk["system"] != "better" or not AUTO_BASKET:
         alert("Basketball court free - book now!", f"{desc}{extra}\nTap to book.",
               blk["book_url"], [("Book", blk["book_url"])])
-        return
+        return "alerted"
 
     links = [("Open basket", BETTER_BASKET), ("Book slot", blk["book_url"])]
     alert("Basketball court found", desc + "\nAdding to your basket...", blk["book_url"], links)
@@ -518,9 +518,10 @@ def handle_match(blk):
     if ok:
         alert("Court in your basket - pay now!",
               desc + "\nOpen your Better basket and pay before it expires.", BETTER_BASKET, links)
-    else:
-        alert("Book it yourself - auto-basket failed",
-              f"{desc}\n({reason}) Tap to book.", blk["book_url"], links)
+        return "basketed"
+    alert("Book it yourself - auto-basket failed",
+          f"{desc}\n({reason}) Tap to book.", blk["book_url"], links)
+    return "basket_failed"
 
 
 def week_count(state, date):
@@ -533,24 +534,32 @@ def week_count(state, date):
 
 
 def run_once(dry_run=False, systems=None):
+    """One scan. Returns a report: {"found": [blocks], "outcomes": [(block, outcome)]}
+    where outcome is basketed / basket_failed / alerted / already_handled / weekly_limit."""
+    report = {"found": [], "outcomes": []}
     state = load_state()
     found = scan(systems)
+    report["found"] = found
     if not found:
         log(f"No {HOURS}h block at any venue ({describe_windows()}).")
-        return
+        return report
     for blk in found:
         if dry_run:
             log("MATCH: " + describe(blk) + (f"  [{blk['note']}]" if blk["note"] else ""))
             continue
         if blk["date"] in state["basketed"]:
             log(f"Already handled {blk['date']}; skipping ({describe(blk)})")
+            report["outcomes"].append((blk, "already_handled"))
             continue
         if MAX_PER_WEEK is not None and week_count(state, blk["date"]) >= MAX_PER_WEEK:
             log(f"Already have {MAX_PER_WEEK} this week; skipping ({describe(blk)})")
+            report["outcomes"].append((blk, "weekly_limit"))
             continue
-        handle_match(blk)
+        outcome = handle_match(blk)
+        report["outcomes"].append((blk, outcome))
         state["basketed"].append(blk["date"])
         save_state(state)
+    return report
 
 
 # ----------------------------- timing --------------------------------------
@@ -600,11 +609,121 @@ def burst_systems(release):
     return None
 
 
+NIGHTLY_START_ALERT = 5     # minutes before 10pm: "scan starting" alert (9:55pm)
+NIGHTLY_SUMMARY_AFTER = 4.5 # minutes after 10pm: stop and send the summary (by 10:05pm)
+
+
+def nightly_flag(name, tonight, set_it=False):
+    """Remember (in watcher_state.json) which nightly alerts were sent, so a
+    second, overlapping GitHub run doesn't send them again."""
+    state = load_state()
+    flags = state.setdefault("nightly", {})
+    if set_it:
+        flags[name] = tonight
+        save_state(state)
+    return flags.get(name) == tonight
+
+
+def sleep_until(t):
+    while (left := (t - now_london()).total_seconds()) > 0:
+        time.sleep(min(left, 30))
+
+
+def summary_message(found, outcomes):
+    """Title, body and tap-link for the nightly summary."""
+    added = [b for b, o in outcomes if o == "basketed"]
+    failed = [b for b, o in outcomes if o == "basket_failed"]
+    alerted = [b for b, o in outcomes if o == "alerted"]
+    held = [(b, o) for b, o in outcomes if o in ("already_handled", "weekly_limit")]
+    n = len(found)
+    if added:
+        title = f"Court scan done: {len(added)} added to basket"
+    elif n:
+        title = f"Court scan done: {n} found, none added"
+    else:
+        title = "Court scan done: no courts found"
+    lines = [f"{n} free {HOURS}h block{'s' if n != 1 else ''} for your times ({describe_windows()})."]
+    for b in added:
+        lines.append(f"Added to basket: {describe(b)}")
+    for b in failed:
+        lines.append(f"Couldn't add (book it yourself): {describe(b)}")
+    for b in alerted:
+        lines.append(f"Book yourself: {describe(b)}")
+    for b, o in held:
+        why = "already have that day" if o == "already_handled" else f"already {MAX_PER_WEEK} this week"
+        lines.append(f"Skipped ({why}): {describe(b)}")
+    if added:
+        lines.append("Pay in your Better basket before it expires.")
+    elif not failed and not alerted:
+        lines.append("Nothing added to your basket.")
+    link = BETTER_BASKET if added else (failed or alerted or [{}])[0].get("book_url", BETTER_SITE)
+    return title, "\n".join(lines), link
+
+
+def run_nightly(release):
+    """Better's 10pm release: alert at 9:55pm, poll 9:59-10:04pm, then send a
+    summary of what was found and added to the basket."""
+    tonight = f"{release:%Y-%m-%d}"
+    start_alert_at = release - dt.timedelta(minutes=NIGHTLY_START_ALERT)
+    end = release + dt.timedelta(minutes=NIGHTLY_SUMMARY_AFTER)
+    systems = burst_systems(release)
+    log(f"Nightly scan for the {release:%H:%M} release: summary at {end:%H:%M:%S}")
+
+    sleep_until(start_alert_at)
+    if not nightly_flag("start", tonight) and now_london() < end:
+        phone_alert("Court scan starts at 10pm" if now_london() < release else "Court scan running now",
+                    f"Checking {sum(v['system'] == 'better' for v in VENUES)} venues for "
+                    f"{describe_windows()}. Results by 10:05pm.", priority="default")
+        nightly_flag("start", tonight, set_it=True)
+
+    found, outcomes = {}, []
+
+    def record(report):
+        for b in report["found"]:
+            found[(b["date"], b["venue"], b["start"])] = b
+        for b, o in report["outcomes"]:
+            # keep only the latest outcome per block, and every real action
+            outcomes[:] = [(x, y) for x, y in outcomes
+                           if not ((x["date"], x["venue"]) == (b["date"], b["venue"])
+                                   and y in ("already_handled", "weekly_limit"))]
+            if not any((x["date"], x["venue"], x["start"]) == (b["date"], b["venue"], b["start"])
+                       for x, _ in outcomes):
+                outcomes.append((b, o))
+
+    try:
+        record(run_once(systems=systems))
+    except Exception as e:
+        log(f"error: {e}")
+    while now_london() < end:
+        time.sleep(20 if current_burst(now_london()) else 30)
+        try:
+            record(run_once(systems=systems))
+        except Exception as e:
+            log(f"error: {e}")
+
+    if not nightly_flag("summary", tonight):
+        title, body, link = summary_message(list(found.values()), outcomes)
+        log(f"SUMMARY: {title} - {body}")
+        phone_alert(title, body, link, [("Open basket", BETTER_BASKET)], priority="default")
+        nightly_flag("summary", tonight, set_it=True)
+
+
 def run_cloud():
     """One GitHub Actions run. If a release is coming up within 25 minutes
-    (or just happened), stay and poll through it; otherwise check once."""
+    (or just happened), stay and poll through it; otherwise check once.
+    Around Better's 10pm release it runs the nightly scan with its alerts."""
     os.environ.setdefault("HEADLESS", "1")
     t = now_london()
+    if any(v["system"] == "better" for v in VENUES):
+        h, m = map(int, BETTER_RELEASE.split(":"))
+        release = t.replace(hour=h, minute=m, second=0, microsecond=0)
+        tonight = f"{release:%Y-%m-%d}"
+        if (release - dt.timedelta(minutes=45) <= t <= release + dt.timedelta(minutes=60)
+                and not nightly_flag("summary", tonight)):
+            return run_nightly(release)
+        if release <= t <= release + dt.timedelta(minutes=60):
+            run_once()   # tonight's summary already went out; just a normal check
+            return
     upcoming = current_burst(t, before=25, after=8)
     if not upcoming:
         run_once()

@@ -811,6 +811,15 @@ def cal_entry(b):
                                    "score", "km", "address", "book_url")}
 
 
+def day_url(b, date):
+    """Better's booking page for this venue's activity on `date` (it lists the
+    slots once that day goes on sale)."""
+    slot = (b.get("slots") or [{}])[0]
+    if b.get("system") != "better" or not slot.get("category_slug"):
+        return None
+    return f"{BETTER_SITE}/location/{b['slug']}/{slot['category_slug']}/{date}/by-time"
+
+
 def project_options(req, today, cands=None):
     """{future date: [(rank, block), ...] best first} for dates of `req` that
     aren't on sale yet, from this week's timetable for the same weekday."""
@@ -842,7 +851,7 @@ def project_options(req, today, cands=None):
         options.sort(key=lambda x: -x[0])
         for d in dates_wd:
             if options:
-                out[d] = [(rk, dict(b, date=d, book_url=None)) for rk, b in options]
+                out[d] = [(rk, dict(b, date=d, book_url=day_url(b, d))) for rk, b in options]
     return out
 
 
@@ -863,9 +872,19 @@ def refresh_projections(force=False):
             top["alternatives"] = [f"{b['venue']} {b['start']}-{b['end']} (Court Score {b['score']}, "
                                    f"{b['km']}km)" for _, b in options[1:3]]
             top["rank"] = options[0][0]
-            if d not in by_date or top["rank"] > by_date[d]["rank"]:
-                by_date[d] = top
-    cal["projected"] = [by_date[d] for d in sorted(by_date)]
+            top["label"] = req.get("label") or req.get("id", "")
+            # one suggestion per date per request (a tournament request doesn't hide the weekly runs)
+            k = (d, req.get("id"))
+            if k not in by_date or top["rank"] > by_date[k]["rank"]:
+                by_date[k] = top
+    seen, out = set(), []
+    for k in sorted(by_date):
+        e = by_date[k]
+        same = (e["date"], e["start"], e["venue"])
+        if same not in seen:
+            seen.add(same)
+            out.append(e)
+    cal["projected"] = out
     cal["projected_at"] = now_london().isoformat()
     log(f"Suggestions refreshed: {len(cal['projected'])} future dates")
 
@@ -957,7 +976,7 @@ def push_site():
                            "phone": c["phone"], "website": c["website"], "venuePage": c["venue_page"],
                            "url": BETTER_BASKET if kind == "provisional" else (e.get("book_url") or ""),
                            "onSale": on_sale(e["date"]) if kind == "suggestion" else "",
-                           "added": e.get("added", ""), "alternatives": e.get("alternatives", [])})
+                           "added": e.get("added", ""), "alternatives": e.get("alternatives", []), "label": e.get("label", "")})
     req = ctx.reqs[0] if ctx.reqs else planner.DEFAULT_REQUESTS[0]
     venues = [{"name": v["name"], "score": v["score"], "km": v["km"], "rating": v.get("rating"), "reviews": v.get("reviews") or 0,
                "source": v.get("rating_source") or "", "courts": court_types(v)}

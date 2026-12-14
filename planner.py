@@ -471,7 +471,8 @@ def parse_request(text, today=None):
     if r.get("dates") is None and not r.get("days") and not r.get("from"):
         r["days"] = list(DAYS)
     r.setdefault("max_km", 10 if r.get("near") or not r.get("venues") else 40)
-    r["label"] = text.strip()[:80]
+    m = re.match(r"\s*([A-Za-z][\w '&-]{1,30}):", text)   # "Name: ..." -> label "Name"
+    r["label"] = m.group(1).strip() if m else text.strip()[:80]
     return r
 
 

@@ -1,0 +1,456 @@
+[
+ {
+  "name": "Active Hampton",
+  "system": "better",
+  "slug": "active-hampton",
+  "area": "Hampton",
+  "postcode": "TW12 3YH",
+  "lat": 51.427,
+  "lng": -0.37114,
+  "activities": [
+   "basketball-full-court"
+  ],
+  "rating": null,
+  "reviews": 0,
+  "rating_source": "not found"
+ },
+ {
+  "name": "Barking Sporthouse",
+  "system": "better",
+  "slug": "barking-sporthouse-and-gym",
+  "area": "Dagenham",
+  "postcode": "RM8 2JR",
+  "lat": 51.5459,
+  "lng": 0.11121,
+  "activities": [
+   "basketball-single-court-60min",
+   "basketball-single-court-40min"
+  ],
+  "rating": 3.8,
+  "reviews": 669,
+  "rating_source": "Google via Listen360"
+ },
+ {
+  "name": "Barnet Copthall Leisure Centre",
+  "system": "better",
+  "slug": "barnet-copthall-leisure-centre",
+  "area": "Hendon",
+  "postcode": "NW41PX",
+  "lat": 51.60469,
+  "lng": -0.22684,
+  "activities": [
+   "basketball-half-60min",
+   "basketball-half-40min"
+  ],
+  "rating": 4.4,
+  "reviews": 107,
+  "rating_source": "Trustpilot"
+ },
+ {
+  "name": "Botwell Green Sports and Leisure Centre",
+  "system": "better",
+  "slug": "botwell-green-leisure-centre",
+  "area": "Hayes",
+  "postcode": "UB3 2HW",
+  "lat": 51.5075,
+  "lng": -0.41821,
+  "activities": [
+   "basketball-full-60min",
+   "basketball-full-40min",
+   "basketball-half-60min",
+   "basketball-half-40min"
+  ],
+  "rating": null,
+  "reviews": 0,
+  "rating_source": "not found"
+ },
+ {
+  "name": "Britannia Leisure Centre",
+  "system": "better",
+  "slug": "britannia-leisure-centre",
+  "area": "London",
+  "postcode": "N1 5FT",
+  "lat": 51.53424,
+  "lng": -0.08296,
+  "activities": [
+   "basketball-half-60min"
+  ],
+  "rating": 3.6,
+  "reviews": 864,
+  "rating_source": "Google via Listen360"
+ },
+ {
+  "name": "Canons Leisure Centre",
+  "system": "better",
+  "slug": "canons-leisure-centre",
+  "area": "Mitcham",
+  "postcode": "CR4 4HD",
+  "lat": 51.3997,
+  "lng": -0.16134,
+  "activities": [
+   "basketball-full-60min"
+  ],
+  "rating": null,
+  "reviews": 0,
+  "rating_source": "not found"
+ },
+ {
+  "name": "Clissold Leisure Centre",
+  "system": "better",
+  "slug": "clissold-leisure-centre",
+  "area": "Hackney",
+  "postcode": "N16 9EX",
+  "lat": 51.5579,
+  "lng": -0.0846,
+  "activities": [
+   "basketball-full-60min"
+  ],
+  "rating": 3.7,
+  "reviews": 2664,
+  "rating_source": "Google via Listen360"
+ },
+ {
+  "name": "Crystal Palace NSC",
+  "system": "better",
+  "slug": "crystal-palace-leisure-centre",
+  "area": "Crystal Palace",
+  "postcode": "SE192BB",
+  "lat": 51.419,
+  "lng": -0.06777,
+  "activities": [
+   "basketball-full-60min"
+  ],
+  "rating": 3.8,
+  "reviews": 1134,
+  "rating_source": "Google via Listen360"
+ },
+ {
+  "name": "East Ham Leisure Centre",
+  "system": "better",
+  "slug": "east-ham-leisure-cente",
+  "area": "East Ham",
+  "postcode": "E6 2RT",
+  "lat": 51.5324,
+  "lng": 0.05657,
+  "activities": [
+   "basketball-full-40min"
+  ],
+  "rating": 3.1,
+  "reviews": 288,
+  "rating_source": "Google 2.8 (200) + Trustpilot 3.6 (88)"
+ },
+ {
+  "name": "Finsbury (Old Street)",
+  "system": "better",
+  "slug": "finsbury-leisure-centre",
+  "area": "Islington",
+  "postcode": "EC1V 3PU",
+  "lat": 51.52613,
+  "lng": -0.09515,
+  "activities": [
+   "basketball-full-60min"
+  ],
+  "rating": 3.9,
+  "reviews": 199,
+  "rating_source": "Google (gymsfitness)"
+ },
+ {
+  "name": "Gunnersbury Park Sports Hub",
+  "system": "better",
+  "slug": "gunnersbury-park-sports-hub",
+  "area": "Acton",
+  "postcode": "W3 8LQ",
+  "lat": 51.50048,
+  "lng": -0.28953,
+  "activities": [
+   "basketball-full-60min",
+   "basketball-half-60min"
+  ],
+  "rating": 4.3,
+  "reviews": 22,
+  "rating_source": "Trustpilot"
+ },
+ {
+  "name": "Hampton Sports and Fitness Centre",
+  "system": "better",
+  "slug": "hampton-sports-and-fitness-centre",
+  "area": "Hampton",
+  "postcode": "TW12 3HB",
+  "lat": 51.432,
+  "lng": -0.3639,
+  "activities": [
+   "basketball-full-court",
+   "basketball-half-court"
+  ],
+  "rating": null,
+  "reviews": 0,
+  "rating_source": "not found"
+ },
+ {
+  "name": "Kensington Leisure Centre",
+  "system": "better",
+  "slug": "kensington-leisure-centre",
+  "area": "Kensington",
+  "postcode": "W10 6EX",
+  "lat": 51.51143,
+  "lng": -0.21214,
+  "activities": [
+   "basketball-half-60min",
+   "basketball-half-40min"
+  ],
+  "rating": 3.8,
+  "reviews": 99,
+  "rating_source": "Trustpilot"
+ },
+ {
+  "name": "King's Cross",
+  "system": "better",
+  "slug": "kings-cross-fitness",
+  "area": "Camden",
+  "postcode": "N1C 4EP",
+  "lat": 51.53739,
+  "lng": -0.12488,
+  "activities": [
+   "basketball-half-60min",
+   "basketball-half-40min"
+  ],
+  "rating": 4.5,
+  "reviews": 16,
+  "rating_source": "Trustpilot"
+ },
+ {
+  "name": "Monks Hill Sport Centre",
+  "system": "better",
+  "slug": "monks-hill-sports-centre",
+  "area": "South Croydon",
+  "postcode": "CR2 8HD",
+  "lat": 51.351,
+  "lng": -0.0469,
+  "activities": [
+   "basketball-full-60min",
+   "basketball-full-40min",
+   "basketball-half-60min",
+   "basketball-half-40min"
+  ],
+  "rating": null,
+  "reviews": 0,
+  "rating_source": "not found"
+ },
+ {
+  "name": "Phoenix (White City)",
+  "system": "better",
+  "slug": "phoenix-fitness-centre-and-janet-adegoke-swimming-pool",
+  "area": "London",
+  "postcode": "W12 7DB",
+  "lat": 51.5127,
+  "lng": -0.23535,
+  "activities": [
+   "basketball-full-60min"
+  ],
+  "rating": 3.4,
+  "reviews": 199,
+  "rating_source": "Google (gymsfitness)"
+ },
+ {
+  "name": "Platinum Jubilee Leisure Centre",
+  "system": "better",
+  "slug": "platinum-jubilee-leisure-centre",
+  "area": "West Drayton",
+  "postcode": "UB7 9NQ",
+  "lat": 51.50145,
+  "lng": -0.46798,
+  "activities": [
+   "basketball-half-60min"
+  ],
+  "rating": null,
+  "reviews": 0,
+  "rating_source": "not found"
+ },
+ {
+  "name": "Score (Leyton)",
+  "system": "better",
+  "slug": "score-leisure-centre",
+  "area": "Leyton",
+  "postcode": "E10 5JY",
+  "lat": 51.56015,
+  "lng": -0.014,
+  "activities": [
+   "basketball-full-60min",
+   "basketball-full-40min",
+   "basketball-half-60min",
+   "basketball-half-40min"
+  ],
+  "rating": 4.3,
+  "reviews": 15,
+  "rating_source": "Trustpilot"
+ },
+ {
+  "name": "Shene Sports and Fitness Centre",
+  "system": "better",
+  "slug": "shene-sports-and-fitness-centre",
+  "area": "Richmond",
+  "postcode": "SW14 8AT",
+  "lat": 51.463,
+  "lng": -0.25607,
+  "activities": [
+   "basketball-half-court"
+  ],
+  "rating": null,
+  "reviews": 0,
+  "rating_source": "not found"
+ },
+ {
+  "name": "Swiss Cottage Leisure Centre",
+  "system": "better",
+  "slug": "swiss-cottage-leisure-centre",
+  "area": "Camden",
+  "postcode": "NW3 3NF",
+  "lat": 51.5424,
+  "lng": -0.17342,
+  "activities": [
+   "basketball-full-60min",
+   "basketball-full-40min",
+   "basketball-half-60min",
+   "basketball-half-40min"
+  ],
+  "rating": 4.0,
+  "reviews": 3218,
+  "rating_source": "Google via Listen360"
+ },
+ {
+  "name": "Talacre (Kentish Town)",
+  "system": "better",
+  "slug": "talacre-community-sports-centre",
+  "area": "Kentish Town",
+  "postcode": "NW5 3AF",
+  "lat": 51.54706,
+  "lng": -0.14712,
+  "activities": [
+   "basketball-full-60min",
+   "basketball-full-40min",
+   "basketball-half-40min"
+  ],
+  "rating": 4.1,
+  "reviews": 20,
+  "rating_source": "Trustpilot"
+ },
+ {
+  "name": "Teddington Sports Centre",
+  "system": "better",
+  "slug": "teddington-sports-centre",
+  "area": "Teddington",
+  "postcode": "TW11 9PJ",
+  "lat": 51.424,
+  "lng": -0.3037,
+  "activities": [
+   "basketball-full-court",
+   "basketball-half-court"
+  ],
+  "rating": null,
+  "reviews": 0,
+  "rating_source": "not found"
+ },
+ {
+  "name": "Thornton Heath Leisure Centre",
+  "system": "better",
+  "slug": "thornton-heath-leisure-centre",
+  "area": "Thornton Heath",
+  "postcode": "CR7 8LF",
+  "lat": 51.39903,
+  "lng": -0.09695,
+  "activities": [
+   "basketball-full-60min",
+   "basketball-full-40min",
+   "basketball-half-60min"
+  ],
+  "rating": null,
+  "reviews": 0,
+  "rating_source": "not found"
+ },
+ {
+  "name": "Waddon Leisure Centre",
+  "system": "better",
+  "slug": "waddon-leisure-centre",
+  "area": "Waddon",
+  "postcode": "CR0 4RG",
+  "lat": 51.36418,
+  "lng": -0.11767,
+  "activities": [
+   "basketball-full-60min",
+   "basketball-full-40min",
+   "basketball-half-60min",
+   "basketball-half-40min"
+  ],
+  "rating": null,
+  "reviews": 0,
+  "rating_source": "not found"
+ },
+ {
+  "name": "Feel Good Centre (Walthamstow)",
+  "system": "better",
+  "slug": "waltham-forest-feel-good-centre",
+  "area": "London",
+  "postcode": "E17 5AA",
+  "lat": 51.59551,
+  "lng": -0.01371,
+  "activities": [
+   "basketball-half-60min",
+   "basketball-half-40min"
+  ],
+  "rating": 4.2,
+  "reviews": 1516,
+  "rating_source": "Google via Listen360"
+ },
+ {
+  "name": "Walthamstow Leisure Centre",
+  "system": "better",
+  "slug": "walthamstow-leisure-centre",
+  "area": "Walthamstow",
+  "postcode": "E178RN",
+  "lat": 51.5758,
+  "lng": -0.02884,
+  "activities": [
+   "basketball-full-60min",
+   "basketball-full-40min",
+   "basketball-single-court-60min",
+   "basketball-single-court-40min",
+   "basketball-half-60min",
+   "basketball-half-40min"
+  ],
+  "rating": 3.7,
+  "reviews": 405,
+  "rating_source": "Google via Listen360"
+ },
+ {
+  "name": "Whitton Sports and Fitness Centre",
+  "system": "better",
+  "slug": "whitton-sports-and-fitness-centre",
+  "area": "Twickenham",
+  "postcode": "TW2 6JW",
+  "lat": 51.446,
+  "lng": -0.354,
+  "activities": [
+   "basketball-full-court"
+  ],
+  "rating": null,
+  "reviews": 0,
+  "rating_source": "not found"
+ },
+ {
+  "name": "Battersea Sports Centre",
+  "system": "places",
+  "site": "229",
+  "area": "Battersea",
+  "postcode": "SW11 5TJ",
+  "lat": 51.47038,
+  "lng": -0.16466,
+  "activities": {
+   "229A001305": "Full court",
+   "229A001306": "Half court (1-2)",
+   "229A001307": "Half court (3-4)"
+  },
+  "rating": null,
+  "reviews": 0,
+  "rating_source": "not found"
+ }
+]

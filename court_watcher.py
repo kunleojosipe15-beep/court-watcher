@@ -2,8 +2,8 @@
 """
 London basketball court watcher.
 
-Watches several London venues for 2 back-to-back hours of basketball court
-time between 16:00 and 21:00. When it finds a block it:
+Searches London basketball courts for the requests you give it (day, hours,
+times, area, minimum Court Score - see planner.py). When it finds a block it:
   1. sends a push notification to your phone (ntfy app) with one-tap links, and
   2. for Better venues: logs in and adds both hours to your Better basket.
      (Battersea uses a different system, Places Leisure, so for that one you
@@ -18,11 +18,17 @@ Usage:
   python3 court_watcher.py --cloud         # one GitHub Actions run (see README)
   python3 court_watcher.py --test-alert    # send a test notification to your phone
   python3 court_watcher.py --login         # Mac only: log in to Better once in a browser window
+  python3 court_watcher.py --add "2 hours on Fridays 6-10pm near Stratford"   # new request
+  python3 court_watcher.py --list          # your requests
+  python3 court_watcher.py --plan r1       # ranked venues for a request
+  python3 court_watcher.py --calendar      # refresh suggestions + calendar now
 
 Environment variables (set as GitHub secrets in the cloud):
   NTFY_TOPIC       your private ntfy topic name (phone alerts)
   BETTER_EMAIL     Better email or customer ID   } only needed for auto-basket
   BETTER_PASSWORD  Better password               } in the cloud
+  GIST_ID          secret gist holding your requests + calendar (private)
+  GIST_TOKEN       GitHub token allowed to edit gists
   HEADLESS=1       run the browser invisibly (set automatically by --cloud)
 """
 
@@ -39,65 +45,17 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import planner
+
 LONDON = ZoneInfo("Europe/London")
 
 # ----------------------------- settings ------------------------------------
-# Venues in priority order. Only one block is handled per date, and the first
-# venue in this list with a free block wins. Delete or comment out any you
-# don't want.
-VENUES = [
-    {"name": "Score (Leyton)", "system": "better", "slug": "score-leisure-centre",
-     "activities": ["basketball-full-60min", "basketball-half-60min"]},
-    {"name": "Walthamstow Leisure Centre", "system": "better",
-     "slug": "walthamstow-leisure-centre",
-     "activities": ["basketball-single-court-60min",    # £12.55/hour
-                    "basketball-single-court-40min"]},  # £17.35 per 40 min
-    {"name": "Feel Good Centre (Walthamstow)", "system": "better",
-     "slug": "waltham-forest-feel-good-centre",
-     "activities": ["basketball-half-60min",            # £25.10/hour
-                    "basketball-half-40min"]},          # £34.70 per 40 min
-    {"name": "Barking Sporthouse", "system": "better", "slug": "barking-sporthouse-and-gym",
-     "activities": ["basketball-single-court-60min",
-                    "basketball-single-court-40min"]},  # £25 per 40 min
-    {"name": "Battersea Sports Centre", "system": "places", "site": "229",
-     "activities": {"229A001305": "Full court",
-                    "229A001306": "Half court (1-2)",
-                    "229A001307": "Half court (3-4)"}},
-    {"name": "Crystal Palace NSC", "system": "better", "slug": "crystal-palace-leisure-centre",
-     "activities": ["basketball-full-60min"]},
-    {"name": "Phoenix (White City)", "system": "better",
-     "slug": "phoenix-fitness-centre-and-janet-adegoke-swimming-pool",
-     "activities": ["basketball-full-60min"]},
-    {"name": "Finsbury (Old Street)", "system": "better", "slug": "finsbury-leisure-centre",
-     "activities": ["basketball-full-60min"]},
-    # More Better venues with evening basketball (pricier, so off by default):
-    # {"name": "Talacre (Kentish Town)", "system": "better",
-    #  "slug": "talacre-community-sports-centre", "activities": ["basketball-full-60min"]},
-    # {"name": "King's Cross", "system": "better", "slug": "kings-cross-fitness",
-    #  "activities": ["basketball-half-60min"]},
-]
-WINDOW_START = "16:00"      # default earliest start (days not in DAY_WINDOWS)
-WINDOW_END = "21:00"        # default latest finish
-# Per-day time windows: weekday -> (earliest start, latest finish). 5=Sat, 6=Sun
-DAY_WINDOWS = {
-    5: ("18:00", "22:00"),  # Saturday evenings, after 6pm
-    6: ("16:00", "22:00"),  # Sunday evenings, from 4pm
-}
-HOURS = 2                   # length of the block you want
-WEEKDAYS = {5, 6}           # 0=Mon … 6=Sun; currently Saturdays & Sundays
-MAX_PER_WEEK = 2            # at most this many blocks per week (Mon-Sun); None = no limit
+# What to look for (days, times, hours, area, Court Score, favourite venue,
+# weekly limit) is set by your requests - see planner.py and README.md.
+# Venues come from venues.json (all London Better venues with court hire,
+# plus Battersea).
 SAME_COURT_ONLY = True      # False = accept two different courts if needed
-AUTO_BASKET = True          # False = phone alert only
-# Favourite venue: if it has a free block on a day you already have elsewhere,
-# it's still added to your basket and the alert tells you to drop the other one.
-# None = treat every venue the same (first found wins).
-PRIORITY_VENUE = "Score (Leyton)"
-# One-off targets: for this venue on this date, accept a shorter block or a
-# different window than the defaults. Score's only Sunday basketball is a
-# 1-hour half court at 8-9pm, so the normal 2-hour rule can never match it.
-TARGETS = [
-    {"date": "2026-12-13", "venue": "Score (Leyton)", "hours": 1, "window": ("16:00", "22:00")},
-]
+AUTO_BASKET = True          # False = phone alerts only, never add to basket
 POLL_MINUTES = 10           # normal polling interval in --loop
 # ---------------------------------------------------------------------------
 
@@ -188,7 +146,20 @@ def save_state(state):
 
 
 # ----------------------------- Better venues -------------------------------
-def better_slots(venue_slug, activity, date):
+_SLOT_CACHE = {}
+
+
+def better_slots(venue_slug, activity, date, max_age=10):
+    key = (venue_slug, activity, date)
+    hit = _SLOT_CACHE.get(key)
+    if hit and time.time() - hit[0] < max_age:
+        return hit[1]
+    data = _better_slots(venue_slug, activity, date)
+    _SLOT_CACHE[key] = (time.time(), data)
+    return data
+
+
+def _better_slots(venue_slug, activity, date):
     url = f"{BETTER_API}/venue/{venue_slug}/activity/{activity}/v2/slots?date={date}"
     req = urllib.request.Request(url, headers=HEADERS)
     try:
@@ -205,18 +176,14 @@ def bhm(s):
     return s["starts_at"]["format_24_hour"], s["ends_at"]["format_24_hour"]
 
 
-def target_for(venue_name, date):
-    return next((t for t in TARGETS if t["venue"] == venue_name and t["date"] == date), None)
-
-
 def chain_blocks(by_start, end_of, loc_of, hours=None):
-    """Given {start: [slots]} find HOURS-long chains, preferring one court.
+    """Given {start: [slots]} find `hours`-long chains, preferring one court.
     Returns a list of lists of slots."""
-    hours = hours or HOURS
+    hours = hours or 2
     blocks = []
     for start in sorted(by_start):
         chain = [start]
-        # Keep adding back-to-back slots until they cover HOURS
+        # Keep adding back-to-back slots until they cover `hours`
         # (two 60-min slots, or three 40-min slots, etc.)
         total = 0
         while True:
@@ -243,22 +210,38 @@ def better_slot_url(venue_slug, slot):
             f"/by-time/slot/{start}-{end}/{slot['composite_key']}")
 
 
-def window_for(date):
-    """(earliest start, latest finish) for a YYYY-MM-DD date."""
-    return DAY_WINDOWS.get(dt.date.fromisoformat(date).weekday(), (WINDOW_START, WINDOW_END))
+# ----------------------------- your requests -------------------------------
+class Ctx:
+    """Requests, venue catalogue and private calendar for this run."""
+    _ctx = None
+
+    def __init__(self):
+        self.store = planner.Store()
+        self.settings = {**planner.DEFAULT_SETTINGS, **self.store.get_json("settings.json", {})}
+        self.reqs = planner.load_requests(self.store)
+        self.cat = planner.load_catalogue()
+        self.cal = self.store.get_json("calendar-state.json", {})
+        for k in ("confirmed", "provisional", "free", "projected"):
+            self.cal.setdefault(k, [])
+
+    @classmethod
+    def get(cls):
+        if cls._ctx is None:
+            cls._ctx = cls()
+        return cls._ctx
+
+    def cands(self, req):
+        return planner.candidates(req, self.cat, self.settings)
 
 
-def describe_windows():
-    days = "Mon Tue Wed Thu Fri Sat Sun".split()
-    return ", ".join(f"{days[d]} {'-'.join(window_for_weekday(d))}" for d in sorted(WEEKDAYS))
+def describe_requests():
+    return "; ".join(planner.describe_request(r).split(": ", 1)[-1] for r in Ctx.get().reqs) or "no requests"
 
 
-def window_for_weekday(wd):
-    return DAY_WINDOWS.get(wd, (WINDOW_START, WINDOW_END))
-
-
-def scan_better(venue, dates):
-    """Yield normalised blocks for one Better venue."""
+def scan_better(venue, dates, rules, any_status=False):
+    """Yield normalised blocks for one Better venue.
+    rules: {date: ((start, end), hours)}. any_status=True ignores whether
+    slots are free (used to project the weekly timetable into the future)."""
     # Fetch every (date, activity) in parallel - matters during the 10pm race
     jobs = [(d, a) for d in dates for a in venue["activities"]]
     with ThreadPoolExecutor(max_workers=8) as ex:
@@ -270,16 +253,16 @@ def scan_better(venue, dates):
             except Exception as e:
                 log(f"  error reading {venue['name']} {act} {date}: {e}")
                 continue
-            tgt = target_for(venue["name"], date)
-            w_start, w_end = tgt["window"] if tgt else window_for(date)
+            (w_start, w_end), hours = rules[date]
             ok = [s for s in slots
-                  if (s.get("action_to_show") or {}).get("status") == "BOOK" and (s.get("spaces") or 0) > 0
+                  if (any_status or ((s.get("action_to_show") or {}).get("status") == "BOOK"
+                                     and (s.get("spaces") or 0) > 0))
                   and bhm(s)[0] >= w_start and bhm(s)[1] <= w_end]
             by_start = {}
             for s in ok:
                 by_start.setdefault(bhm(s)[0], []).append(s)
             blocks = chain_blocks(by_start, lambda s: bhm(s)[1], lambda s: s["location"]["id"],
-                                  hours=tgt["hours"] if tgt else None)
+                                  hours=hours)
             if blocks:
                 b = blocks[0]
                 yield {
@@ -290,7 +273,7 @@ def scan_better(venue, dates):
                     "court": b[0]["location"]["name"].split(",")[0],
                     "price": sum((s.get("price") or {}).get("raw") or 0 for s in b) / 100,
                     "book_url": better_slot_url(venue["slug"], b[0]),
-                    "slots": b, "note": "Your Score target" if tgt else "",
+                    "slots": b, "note": "",
                 }
                 break   # first activity type (e.g. full court) wins for this date
 
@@ -329,7 +312,7 @@ def parse_utc(s):
     return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
-def scan_places(venue, dates):
+def scan_places(venue, dates, rules):
     now = now_london()
     wanted = set(dates)
     for act_id, kind in venue["activities"].items():
@@ -341,7 +324,7 @@ def scan_places(venue, dates):
         for day in days:
             if day.get("date") not in wanted:
                 continue
-            w_start, w_end = window_for(day["date"])
+            (w_start, w_end), hours = rules[day["date"]]
             for loc in day.get("locations", []):
                 by_start = {}
                 for s in loc.get("slots", []):
@@ -352,7 +335,8 @@ def scan_places(venue, dates):
                     s["_start"], s["_end"] = f"{st:%H:%M}", f"{en:%H:%M}"
                     if s.get("status") == "Available" and s["_start"] >= w_start and s["_end"] <= w_end:
                         by_start.setdefault(s["_start"], []).append(s)
-                blocks = chain_blocks(by_start, lambda s: s["_end"], lambda s: loc["locationNameToDisplay"])
+                blocks = chain_blocks(by_start, lambda s: s["_end"], lambda s: loc["locationNameToDisplay"],
+                                      hours=hours)
                 for b in blocks:
                     # Only report once the first hour can actually be booked
                     if parse_utc(b[0]["bookableFrom"]) > now:
@@ -373,33 +357,57 @@ def scan_places(venue, dates):
 
 
 # ----------------------------- scanning ------------------------------------
-def scan(systems=None):
-    """Return the best block per date across all venues (venue order = priority).
-    systems: optional set like {"better"} to only check those booking systems."""
+def scan(systems=None, only_dates=None, max_venues=None):
+    """Best block per date across all your requests: each request's venues
+    are searched and blocks ranked (favourite venue, Court Score, distance,
+    price). systems: e.g. {"better"}; only_dates: limit to these dates."""
+    ctx = Ctx.get()
     today = now_london().date()
+    best = {}     # date -> (rank, block)
+    for req in ctx.reqs:
+        cands = ctx.cands(req)[:max_venues] if max_venues else ctx.cands(req)
+        jobs = []
+        for v in cands:
+            if systems and v["system"] not in systems:
+                continue
+            n = BETTER_DAYS_AHEAD if v["system"] == "better" else PLACES_DAYS_AHEAD
+            ds = [d for d in planner.req_dates(req, today, today + dt.timedelta(days=n))
+                  if not only_dates or d in only_dates]
+            if ds:
+                jobs.append((v, ds))
+        rules_for = lambda ds: {d: (planner.req_window(req, d), req.get("hours", 2)) for d in ds}
 
-    def dates(n):
-        return [(today + dt.timedelta(days=i)).isoformat() for i in range(n + 1)
-                if (today + dt.timedelta(days=i)).weekday() in WEEKDAYS]
+        def run(job):
+            v, ds = job
+            scanner = scan_better if v["system"] == "better" else scan_places
+            try:
+                return v, list(scanner(v, ds, rules_for(ds)))
+            except Exception as e:
+                log(f"  error scanning {v['name']}: {e}")
+                return v, []
+        better_jobs = [j for j in jobs if j[0]["system"] == "better"]
+        other_jobs = [j for j in jobs if j[0]["system"] != "better"]
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            results = list(ex.map(run, better_jobs))
+        results += [run(j) for j in other_jobs]
+        for v, blocks in results:
+            for blk in blocks:
+                blk.update(score=v["score"], km=v["km"], req=req,
+                           address=f"{v['name']}, {v.get('postcode', '')}".strip(", "))
+                rk = planner.block_rank(blk, req)
+                if blk["date"] not in best or rk > best[blk["date"]][0]:
+                    best[blk["date"]] = (rk, blk)
+    return [best[d][1] for d in sorted(best)]
 
-    best = {}
-    for venue in VENUES:
-        if systems and venue["system"] not in systems:
-            continue
-        scanner =scan_better if venue["system"] == "better" else scan_places
-        n = BETTER_DAYS_AHEAD if venue["system"] == "better" else PLACES_DAYS_AHEAD
-        try:
-            for blk in scanner(venue, dates(n)):
-                best.setdefault(blk["date"], blk)
-        except Exception as e:
-            log(f"  error scanning {venue['name']}: {e}")
-    return [best[d] for d in sorted(best)]
 
-
-def describe(b):
+def describe(b, km=False):
+    """One-line summary. km=True adds the distance from your area - only for
+    phone alerts, never for the (public) GitHub log."""
     day = dt.date.fromisoformat(b["date"]).strftime("%a %d %b")
     price = f", £{b['price']:.2f}" if b.get("price") else ""
-    return f"{day} {b['start']}-{b['end']}, {b['venue']}, {b['kind']} ({b['court']}){price}"
+    extra = f", Court Score {b['score']}" if b.get("score") else ""
+    extra += f", {b['km']}km" if km and b.get("km") is not None else ""
+    return f"{day} {b['start']}-{b['end']}, {b['venue']}, {b['kind']} ({b['court']}){price}{extra}"
 
 
 # ----------------------------- browser (Better basket) ---------------------
@@ -535,15 +543,16 @@ def do_login():
 
 # ----------------------------- main ----------------------------------------
 def handle_match(blk, replaces=None):
-    desc = describe(blk)
-    log("MATCH: " + desc + (f" (preferred over {replaces})" if replaces else ""))
+    req = blk.get("req") or {}
+    log("MATCH: " + describe(blk) + (f" (preferred over {replaces})" if replaces else ""))
+    desc = describe(blk, km=True)
     extra = f"\n{blk['note']}" if blk["note"] else ""
     if replaces:
         swap = (f"\n{blk['venue']} is your first choice. You already have {replaces} "
                 f"that day, so remove or cancel that one.")
         desc += swap
 
-    if blk["system"] != "better" or not AUTO_BASKET:
+    if blk["system"] != "better" or not AUTO_BASKET or not req.get("auto_basket", True):
         alert("Basketball court free - book now!", f"{desc}{extra}\nTap to book.",
               blk["book_url"], [("Book", blk["book_url"])])
         return "alerted"
@@ -561,35 +570,37 @@ def handle_match(blk, replaces=None):
 
 
 def week_count(state, date):
-    """How many handled dates fall in the same Mon-Sun week as `date`
-    (only counting days you currently watch)."""
+    """How many handled dates fall in the same Mon-Sun week as `date`."""
     wk = dt.date.fromisoformat(date).isocalendar()[:2]
-    return sum(1 for d in state["basketed"]
-               if dt.date.fromisoformat(d).isocalendar()[:2] == wk
-               and dt.date.fromisoformat(d).weekday() in WEEKDAYS)
+    return sum(1 for d in state["basketed"] if dt.date.fromisoformat(d).isocalendar()[:2] == wk)
 
 
-def run_once(dry_run=False, systems=None):
+def run_once(dry_run=False, systems=None, only_dates=None, max_venues=None):
     """One scan. Returns a report: {"found": [blocks], "outcomes": [(block, outcome)]}
     where outcome is basketed / basket_failed / alerted / already_handled / weekly_limit."""
     report = {"found": [], "outcomes": []}
     state = load_state()
-    found = scan(systems)
+    found = scan(systems, only_dates, max_venues)
     report["found"] = found
+    if not dry_run:
+        note_free(found)
     if not found:
-        log(f"No {HOURS}h block at any venue ({describe_windows()}).")
+        log(f"No block for your requests ({len(Ctx.get().reqs)} request(s)).")
         return report
     for blk in found:
         if dry_run:
             log("MATCH: " + describe(blk) + (f"  [{blk['note']}]" if blk["note"] else ""))
             continue
+        req = blk["req"]
+        pref = (req.get("prefer") or "").lower()
         had = state["venues"].get(blk["date"], "another venue")
-        upgrade = (blk["date"] in state["basketed"] and PRIORITY_VENUE
-                   and blk["venue"] == PRIORITY_VENUE and had != PRIORITY_VENUE)
+        upgrade = (blk["date"] in state["basketed"] and pref and pref in blk["venue"].lower()
+                   and pref not in had.lower())
         if upgrade:
             # Favourite venue came free on a day already booked elsewhere: take it
             # (it replaces that booking, so the weekly limit doesn't apply).
             outcome = handle_match(blk, replaces=had)
+            note_outcome(blk, outcome)
             report["outcomes"].append((blk, outcome))
             state["venues"][blk["date"]] = blk["venue"]
             save_state(state)
@@ -598,11 +609,13 @@ def run_once(dry_run=False, systems=None):
             log(f"Already handled {blk['date']}; skipping ({describe(blk)})")
             report["outcomes"].append((blk, "already_handled"))
             continue
-        if MAX_PER_WEEK is not None and week_count(state, blk["date"]) >= MAX_PER_WEEK:
-            log(f"Already have {MAX_PER_WEEK} this week; skipping ({describe(blk)})")
+        limit = req.get("max_per_week")
+        if limit is not None and week_count(state, blk["date"]) >= limit:
+            log(f"Already have {limit} this week; skipping ({describe(blk)})")
             report["outcomes"].append((blk, "weekly_limit"))
             continue
         outcome = handle_match(blk)
+        note_outcome(blk, outcome)
         report["outcomes"].append((blk, outcome))
         state["basketed"].append(blk["date"])
         state["venues"][blk["date"]] = blk["venue"]
@@ -613,16 +626,18 @@ def run_once(dry_run=False, systems=None):
 # ----------------------------- timing --------------------------------------
 def release_times():
     """Times of day (London) when new slots appear."""
-    times = []
-    if any(v["system"] == "better" for v in VENUES):
-        times.append(BETTER_RELEASE)
-    if any(v["system"] == "places" for v in VENUES):
+    ctx = Ctx.get()
+    times = {BETTER_RELEASE}
+    for req in ctx.reqs:
+        if not any(v["system"] == "places" for v in ctx.cands(req)):
+            continue
         # Places opens each slot at its own start time, 8 days ahead
-        for wd in WEEKDAYS:
-            ws, we = window_for_weekday(wd)
-            s, e = hm_to_min(ws), hm_to_min(we) - 60 * HOURS
-            times += [f"{m // 60:02d}:00" for m in range(s, e + 1, 60)]
-    return sorted(set(times))
+        t = req.get("times") or "16:00-22:00"
+        for w in (t.values() if isinstance(t, dict) else [t]):
+            a, b = w.split("-")
+            s, e = hm_to_min(a), hm_to_min(b) - int(60 * req.get("hours", 2))
+            times |= {f"{m // 60:02d}:00" for m in range(s - s % 60, e + 1, 60)}
+    return sorted(times)
 
 
 def current_burst(t, before=1, after=8):
@@ -690,16 +705,16 @@ def summary_message(found, outcomes):
         title = f"Court scan done: {n} found, none added"
     else:
         title = "Court scan done: no courts found"
-    lines = [f"{n} free {HOURS}h block{'s' if n != 1 else ''} for your times ({describe_windows()})."]
+    lines = [f"{n} free block{'s' if n != 1 else ''} for your requests."]
     for b in added:
-        lines.append(f"Added to basket: {describe(b)}")
+        lines.append(f"Added to basket: {describe(b, km=True)}")
     for b in failed:
-        lines.append(f"Couldn't add (book it yourself): {describe(b)}")
+        lines.append(f"Couldn't add (book it yourself): {describe(b, km=True)}")
     for b in alerted:
-        lines.append(f"Book yourself: {describe(b)}")
+        lines.append(f"Book yourself: {describe(b, km=True)}")
     for b, o in held:
-        why = "already have that day" if o == "already_handled" else f"already {MAX_PER_WEEK} this week"
-        lines.append(f"Skipped ({why}): {describe(b)}")
+        why = "already have that day" if o == "already_handled" else "weekly limit reached"
+        lines.append(f"Skipped ({why}): {describe(b, km=True)}")
     if added:
         lines.append("Pay in your Better basket before it expires.")
     elif not failed and not alerted:
@@ -711,17 +726,23 @@ def summary_message(found, outcomes):
 def run_nightly(release):
     """Better's 10pm release: alert at 9:55pm, poll 9:59-10:04pm, then send a
     summary of what was found and added to the basket."""
+    ctx = Ctx.get()
     tonight = f"{release:%Y-%m-%d}"
+    opening = (release.date() + dt.timedelta(days=planner.BETTER_OPEN_DAYS)).isoformat()
+    opening_txt = dt.date.fromisoformat(opening).strftime("%a %d %b")
     start_alert_at = release - dt.timedelta(minutes=NIGHTLY_START_ALERT)
     end = release + dt.timedelta(minutes=NIGHTLY_SUMMARY_AFTER)
     systems = burst_systems(release)
-    log(f"Nightly scan for the {release:%H:%M} release: summary at {end:%H:%M:%S}")
+    wanting = [r for r in ctx.reqs if planner.req_window(r, opening)]
+    venues = {v["name"] for r in wanting for v in ctx.cands(r) if v["system"] == "better"}
+    log(f"Nightly scan for the {release:%H:%M} release ({opening} opens): summary at {end:%H:%M:%S}")
 
     sleep_until(start_alert_at)
     if not nightly_flag("start", tonight) and now_london() < end:
+        what = (f"Checking {len(venues)} venues for {opening_txt}, which goes on sale at 10pm."
+                if wanting else f"None of your requests want {opening_txt}; checking for cancellations only.")
         phone_alert("Court scan starts at 10pm" if now_london() < release else "Court scan running now",
-                    f"Checking {sum(v['system'] == 'better' for v in VENUES)} venues for "
-                    f"{describe_windows()}. Results by 10:05pm.", priority="default")
+                    f"{what} Results by 10:05pm.", priority="default")
         nightly_flag("start", tonight, set_it=True)
 
     found, outcomes = {}, []
@@ -739,30 +760,180 @@ def run_nightly(release):
                 outcomes.append((b, o))
 
     try:
-        record(run_once(systems=systems))
+        record(run_once(systems=systems))           # full check first (cancellations too)
     except Exception as e:
         log(f"error: {e}")
-    opening = (release.date() + dt.timedelta(days=BETTER_DAYS_AHEAD - 1)).isoformat()
-    race = any(t["date"] == opening for t in TARGETS)
-    if race:
-        log(f"Target date {opening} opens tonight: polling every 2s around {release:%H:%M}")
-        if AUTO_BASKET:
-            tv = next(t["venue"] for t in TARGETS if t["date"] == opening)
-            prelogin(next(v["slug"] for v in VENUES if v["name"] == tv))
+    race = any(r.get("auto_basket", True) for r in wanting) and AUTO_BASKET
+    if race and BETTER_EMAIL_SET():
+        first = ctx.cands(wanting[0])
+        slug = next((v["slug"] for v in first if v["system"] == "better"), None)
+        if slug:
+            prelogin(slug)
     while now_london() < end:
         t = now_london()
         fast = race and release - dt.timedelta(seconds=20) <= t <= release + dt.timedelta(minutes=2)
-        time.sleep(2 if fast else 20 if current_burst(t) else 30)
+        time.sleep(4 if fast else 20 if current_burst(t) else 30)
         try:
-            record(run_once(systems=systems))
+            # around the release only the new date matters; top 10 venues keeps each poll quick
+            record(run_once(systems=systems, only_dates=[opening], max_venues=10 if fast else None))
         except Exception as e:
             log(f"error: {e}")
 
     if not nightly_flag("summary", tonight):
         title, body, link = summary_message(list(found.values()), outcomes)
-        log(f"SUMMARY: {title} - {body}")
+        log(f"SUMMARY: {title}")
         phone_alert(title, body, link, [("Open basket", BETTER_BASKET)], priority="default")
         nightly_flag("summary", tonight, set_it=True)
+
+
+def BETTER_EMAIL_SET():
+    return bool(os.environ.get("BETTER_EMAIL") and os.environ.get("BETTER_PASSWORD"))
+
+
+# ----------------------------- calendar ------------------------------------
+def note_free(found):
+    """Free blocks seen in this scan (for 'Free now' suggestions)."""
+    cal = Ctx.get().cal
+    today = now_london().date().isoformat()
+    cal["free"] = [cal_entry(b) for b in found if b["date"] >= today]
+
+
+def note_outcome(blk, outcome):
+    if outcome == "basketed":
+        cal = Ctx.get().cal
+        e = cal_entry(blk)
+        e["added"] = f"{now_london():%a %d %b %H:%M}"
+        cal["provisional"] = [x for x in cal["provisional"] if x["date"] != blk["date"]] + [e]
+
+
+def cal_entry(b):
+    return {k: b.get(k) for k in ("date", "start", "end", "venue", "court", "kind", "price",
+                                   "score", "km", "address", "book_url")}
+
+
+def refresh_projections(force=False):
+    """Suggestions for dates not on sale yet (e.g. February): Better's
+    timetable repeats weekly, so take this week's sessions for the same
+    weekday and rank them. Runs about once a day."""
+    ctx = Ctx.get()
+    cal = ctx.cal
+    last = cal.get("projected_at")
+    if not force and last and dt.datetime.fromisoformat(last) > now_london() - dt.timedelta(hours=20):
+        return
+    today = now_london().date()
+    visible = [today + dt.timedelta(days=i) for i in range(planner.BETTER_OPEN_DAYS + 1)]
+    by_date = {}
+    for req in ctx.reqs:
+        start = today + dt.timedelta(days=planner.BETTER_OPEN_DAYS + 1)
+        future = planner.req_dates(req, start, planner.req_end(req, today))
+        if not future:
+            continue
+        cands = [v for v in ctx.cands(req) if v["system"] == "better"][:12]
+        for wd in sorted({dt.date.fromisoformat(d).weekday() for d in future}):
+            ref = next(d.isoformat() for d in visible if d.weekday() == wd)
+            dates_wd = [d for d in future if dt.date.fromisoformat(d).weekday() == wd]
+            rule = {ref: (planner.req_window(req, dates_wd[0]), req.get("hours", 2))}
+
+            def project(v):
+                try:
+                    return v, list(scan_better(v, [ref], rule, any_status=True))
+                except Exception as e:
+                    log(f"  projection error {v['name']}: {e}")
+                    return v, []
+            with ThreadPoolExecutor(max_workers=4) as ex:
+                res = list(ex.map(project, cands))
+            options = []
+            for v, blocks in res:
+                for b in blocks:
+                    b.update(score=v["score"], km=v["km"],
+                             address=f"{v['name']}, {v.get('postcode', '')}".strip(", "))
+                    options.append((planner.block_rank(b, req), b))
+            options.sort(key=lambda x: -x[0])
+            if not options:
+                continue
+            for d in dates_wd:
+                top = dict(cal_entry(options[0][1]), date=d, book_url=None)
+                top["alternatives"] = [f"{b['venue']} {b['start']}-{b['end']} (Court Score {b['score']}, "
+                                       f"{b['km']}km)" for _, b in options[1:3]]
+                top["rank"] = options[0][0]
+                if d not in by_date or top["rank"] > by_date[d]["rank"]:
+                    by_date[d] = top
+    cal["projected"] = [by_date[d] for d in sorted(by_date)]
+    cal["projected_at"] = now_london().isoformat()
+    log(f"Suggestions refreshed: {len(cal['projected'])} future dates")
+
+
+def sync_bookings(probe=False):
+    """Read your upcoming Better bookings (confirmed = paid) from your account
+    page, the same way the page itself loads them."""
+    from playwright.sync_api import sync_playwright
+    if not BETTER_EMAIL_SET() and headless():
+        log("  booking sync skipped: no Better login")
+        return False
+    payloads = []
+    with sync_playwright() as p:
+        ctx_b = open_browser(p)
+        page = ctx_b.pages[0] if ctx_b.pages else ctx_b.new_page()
+
+        def on_response(r):
+            if "better-admin.org.uk" in r.url and r.status == 200 and "json" in (r.headers.get("content-type") or ""):
+                try:
+                    payloads.append((r.url, r.json()))
+                except Exception:
+                    pass
+        page.on("response", on_response)
+        try:
+            if not ensure_logged_in(page, "score-leisure-centre"):
+                log("  booking sync: couldn't log in")
+                return False
+            payloads.clear()
+            page.goto("https://myaccount.better.org.uk/bookings/upcoming", wait_until="networkidle", timeout=60000)
+            page.wait_for_timeout(4000)
+        finally:
+            ctx_b.close()
+    if probe:   # structure only - no values, safe for public logs
+        import re as _re
+        for url, data in payloads:
+            path = _re.sub(r"\d+", "N", url.split("?")[0].replace("https://better-admin.org.uk", ""))
+            print("PROBE", path, json.dumps(planner.key_shape(data))[:1500])
+    rel = [d for u, d in payloads if "booking" in u.lower()]
+    bookings = planner.parse_bookings(rel or [d for _, d in payloads])
+    log(f"  booking sync: {len(bookings)} upcoming booking(s) from {len(payloads)} responses")
+    cal = Ctx.get().cal
+    if rel:
+        for b in bookings:
+            v = next((x for x in Ctx.get().cat if x["name"].split(" (")[0].lower() in b["venue"].lower()
+                      or b["venue"].lower() in x["name"].lower()), None)
+            if v:
+                b["address"] = f"{v['name']}, {v.get('postcode', '')}"
+        cal["confirmed"] = bookings
+        cal["synced_at"] = now_london().isoformat()
+    return bool(rel)
+
+
+def publish_calendar():
+    ctx = Ctx.get()
+    ics = planner.build_ics(planner.calendar_events(ctx.cal, now_london().date()))
+    ctx.store.put_json("calendar-state.json", ctx.cal)
+    ctx.store.put("court-calendar.ics", ics)
+    if ctx.store.save():
+        log("Calendar updated")
+
+
+def housekeeping(sync=True):
+    """Suggestions, booking sync and calendar publish - outside the 10pm race."""
+    try:
+        refresh_projections()
+    except Exception as e:
+        log(f"projection error: {e}")
+    cal = Ctx.get().cal
+    last = cal.get("synced_at")
+    if sync and (not last or dt.datetime.fromisoformat(last) < now_london() - dt.timedelta(hours=3)):
+        try:
+            sync_bookings()
+        except Exception as e:
+            log(f"booking sync error: {e}")
+    publish_calendar()
 
 
 def run_cloud():
@@ -771,20 +942,20 @@ def run_cloud():
     Around Better's 10pm release it runs the nightly scan with its alerts."""
     os.environ.setdefault("HEADLESS", "1")
     t = now_london()
-    if any(v["system"] == "better" for v in VENUES):
-        h, m = map(int, BETTER_RELEASE.split(":"))
-        release = t.replace(hour=h, minute=m, second=0, microsecond=0)
-        tonight = f"{release:%Y-%m-%d}"
-        if (release - dt.timedelta(minutes=45) <= t <= release + dt.timedelta(minutes=60)
-                and not nightly_flag("summary", tonight)):
-            return run_nightly(release)
-        if release <= t <= release + dt.timedelta(minutes=60):
-            run_once()   # tonight's summary already went out; just a normal check
-            return
+    h, m = map(int, BETTER_RELEASE.split(":"))
+    release = t.replace(hour=h, minute=m, second=0, microsecond=0)
+    tonight = f"{release:%Y-%m-%d}"
+    if (release - dt.timedelta(minutes=45) <= t <= release + dt.timedelta(minutes=60)
+            and not nightly_flag("summary", tonight)):
+        run_nightly(release)
+        return housekeeping(sync=False)
+    if release <= t <= release + dt.timedelta(minutes=60):
+        run_once()   # tonight's summary already went out; just a normal check
+        return housekeeping()
     upcoming = current_burst(t, before=25, after=8)
     if not upcoming:
         run_once()
-        return
+        return housekeeping()
     end = upcoming + dt.timedelta(minutes=8)
     systems = burst_systems(upcoming)
     log(f"Release at {upcoming:%H:%M}: polling until {end:%H:%M}"
@@ -796,10 +967,55 @@ def run_cloud():
             run_once(systems=systems)
         except Exception as e:
             log(f"error: {e}")
+    housekeeping()
+
+
+def cmd_add(text):
+    ctx = Ctx.get()
+    r = planner.add_request(ctx.store, text)
+    ctx.reqs = planner.load_requests(ctx.store)
+    cands = ctx.cands(r)
+    log(f"Added request {r['id']} ({len(cands)} venues match)")
+    top = "\n".join(f"{i + 1}. {v['name']} - Court Score {v['score']}, {v['km']}km"
+                    for i, v in enumerate(cands[:5])) or "No venues match - try a bigger distance or lower rating."
+    report = run_once()
+    refresh_projections(force=True)
+    publish_calendar()
+    mine = [b for b in report["found"] if b["req"]["id"] == r["id"]]
+    soon = [p for p in ctx.cal["projected"] if planner.req_window(r, p["date"])][:3]
+    body = f"{planner.describe_request(r)}\n\nBest venues:\n{top}"
+    if mine:
+        body += "\n\nFree now:\n" + "\n".join(describe(b, km=True) for b in mine[:3])
+    if soon:
+        body += "\n\nLater (suggestions in your calendar):\n" + "\n".join(
+            f"{dt.date.fromisoformat(p['date']):%a %d %b} {p['start']}-{p['end']} {p['venue']}" for p in soon)
+    phone_alert(f"Request {r['id']} added", body, priority="default")
+    if not os.environ.get("GITHUB_ACTIONS"):   # the GitHub log is public
+        print(body)
+
+
+def cmd_list():
+    reqs = Ctx.get().store.get_json("requests.json", planner.DEFAULT_REQUESTS)
+    body = "\n".join(planner.describe_request(r) for r in reqs) or "No requests."
+    phone_alert("Your court requests", body + "\n\nRemove one with action 'remove' and its id.",
+                priority="default")
+    if not os.environ.get("GITHUB_ACTIONS"):
+        print(body)
+
+
+def cmd_plan(rid):
+    ctx = Ctx.get()
+    req = next((r for r in ctx.reqs if r["id"] == rid), None)
+    if not req:
+        sys.exit(f"No request {rid}. Try --list.")
+    print(planner.describe_request(req))
+    for i, v in enumerate(ctx.cands(req), 1):
+        print(f"{i:2}. {v['name']:<42} Court Score {v['score']:.2f}  {v['km']:>5}km  "
+              f"(reviews {v.get('rating') or '-'} from {v.get('reviews') or 0}, {v['rating_source']})")
 
 
 def main():
-    global WINDOW_START, WINDOW_END, AUTO_BASKET
+    global AUTO_BASKET
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--login", action="store_true", help="Mac: open a browser to log in to Better once")
@@ -808,12 +1024,15 @@ def main():
     g.add_argument("--loop", action="store_true", help="keep watching")
     g.add_argument("--cloud", action="store_true", help="one GitHub Actions run")
     g.add_argument("--test-alert", action="store_true", help="send a test phone notification")
-    ap.add_argument("--window", help="override time window, e.g. 13:00-16:00")
+    g.add_argument("--add", metavar="TEXT", help='new request, e.g. "2 hours on Fridays near Stratford"')
+    g.add_argument("--remove", metavar="ID", help="remove a request by id")
+    g.add_argument("--list", action="store_true", help="list your requests")
+    g.add_argument("--plan", metavar="ID", help="ranked venues for a request")
+    g.add_argument("--calendar", action="store_true", help="refresh suggestions and the calendar now")
+    g.add_argument("--sync-bookings", action="store_true", help="read your Better bookings into the calendar")
+    g.add_argument("--probe-bookings", action="store_true", help="debug: print the bookings page's data shape")
     ap.add_argument("--no-basket", action="store_true", help="alert only, don't add to basket")
     args = ap.parse_args()
-    if args.window:   # one window for every day, overriding DAY_WINDOWS
-        WINDOW_START, WINDOW_END = args.window.split("-")
-        DAY_WINDOWS.clear()
     if args.no_basket:
         AUTO_BASKET = False
 
@@ -825,20 +1044,39 @@ def main():
         ok = phone_alert("Court watcher test", "Phone alerts are working.", BETTER_SITE, priority="default")
         print("sent" if ok else "failed")
         return 0 if ok else 1
+    if args.add:
+        return cmd_add(args.add)
+    if args.remove:
+        ok = planner.remove_request(Ctx.get().store, args.remove.strip())
+        Ctx.get().store.save()
+        phone_alert("Court request removed" if ok else "No such request",
+                    f"Request {args.remove}", priority="default")
+        print("removed" if ok else "not found")
+        return 0
+    if args.list:
+        return cmd_list()
+    if args.plan:
+        return cmd_plan(args.plan)
+    if args.calendar:
+        refresh_projections(force=True)
+        return publish_calendar()
+    if args.sync_bookings or args.probe_bookings:
+        sync_bookings(probe=args.probe_bookings)
+        return publish_calendar()
     if args.check:
         run_once(dry_run=True)
         return 0
     if args.once:
         run_once()
-        return 0
+        return housekeeping(sync=False)
     if args.cloud:
         run_cloud()
         return 0
-    log(f"Watching {len(VENUES)} venues for {HOURS}h of basketball ({describe_windows()}). "
-        "Ctrl+C to stop.")
+    log(f"Watching for: {describe_requests()}. Ctrl+C to stop.")
     while True:
         try:
             run_once(systems=burst_systems(current_burst(now_london())))
+            publish_calendar()
         except Exception as e:
             log(f"error: {e}")
         time.sleep(seconds_until_next_poll())

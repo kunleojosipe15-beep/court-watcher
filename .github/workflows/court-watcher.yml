@@ -14,7 +14,19 @@ on:
     # 9:55pm "scan starting" alert. The script waits until 9:55pm, polls
     # through the release and sends a summary by 10:05pm.
     - cron: "20 20,21 * * *"
-  workflow_dispatch: {}   # "Run workflow" button for manual runs
+  # "Run workflow" button (also in the GitHub phone app): check now, or
+  # add / list / remove requests in plain English.
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "What to do"
+        type: choice
+        default: check now
+        options: [check now, add request, list requests, remove request, refresh calendar, sync bookings, debug bookings]
+      text:
+        description: 'Request, e.g. "2 hours on Fridays 6-10pm near Stratford within 8km rating 4" (or the id to remove)'
+        required: false
+        default: ""
 
 permissions:
   contents: write   # to save watcher_state.json (so a day isn't booked twice)
@@ -45,8 +57,21 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           BETTER_EMAIL: ${{ secrets.BETTER_EMAIL }}
           BETTER_PASSWORD: ${{ secrets.BETTER_PASSWORD }}
+          GIST_ID: ${{ secrets.GIST_ID }}
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
           HEADLESS: "1"
-        run: python court_watcher.py --cloud
+          ACTION: ${{ inputs.action }}
+          TEXT: ${{ inputs.text }}
+        run: |
+          case "$ACTION" in
+            "add request")      python court_watcher.py --add "$TEXT" ;;
+            "list requests")    python court_watcher.py --list ;;
+            "remove request")   python court_watcher.py --remove "$TEXT" ;;
+            "refresh calendar") python court_watcher.py --calendar ;;
+            "sync bookings")    python court_watcher.py --sync-bookings ;;
+            "debug bookings")   python court_watcher.py --probe-bookings ;;
+            *)                  python court_watcher.py --cloud ;;
+          esac
 
       - name: Save state
         if: always()

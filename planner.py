@@ -33,7 +33,7 @@ DEFAULT_REQUESTS = [
      "hours": 2, "near": None, "max_km": 25, "min_rating": 0,
      "prefer": "Score (Leyton)", "max_per_week": 2, "auto_basket": True},
 ]
-LOOKAHEAD_WEEKS = 6      # suggestions for open-ended requests this far ahead
+LOOKAHEAD_WEEKS = 8      # suggestions for open-ended requests this far ahead
 BETTER_OPEN_DAYS = 6     # Better opens a day 6 days ahead, at 22:00
 
 # Approximate centres of London areas, for "near ..." in requests.

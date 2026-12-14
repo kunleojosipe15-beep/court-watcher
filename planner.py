@@ -81,7 +81,11 @@ class Store:
 
     def __init__(self):
         self.gist = os.environ.get("GIST_ID", "").strip()
+        id_file = LOCAL_PRIVATE / "gist_id"          # Mac: the gist id, kept out of git
+        if not self.gist and id_file.exists():
+            self.gist = id_file.read_text().strip()
         self.token = os.environ.get("GIST_TOKEN", "").strip()
+        self.gh = None if self.token else find_gh()   # Mac: use your existing `gh` login
         self.files = {}
         self.dirty = {}
         self.ok = True
@@ -102,6 +106,15 @@ class Store:
                 self.files[p.name] = p.read_text()
 
     def _api(self, method, body=None):
+        if self.gh:
+            import subprocess
+            r = subprocess.run([self.gh, "api", "-X", method, f"gists/{self.gist}"]
+                               + (["--input", "-"] if body is not None else []),
+                               input=json.dumps(body) if body is not None else None,
+                               capture_output=True, text=True, timeout=60)
+            if r.returncode:
+                raise RuntimeError(r.stderr.strip()[:200])
+            return json.loads(r.stdout)
         req = urllib.request.Request(
             f"https://api.github.com/gists/{self.gist}", method=method,
             data=json.dumps(body).encode() if body is not None else None,
@@ -128,7 +141,7 @@ class Store:
         if not self.dirty:
             return True
         if self.gist:
-            if not (self.token and self.ok):
+            if not ((self.token or self.gh) and self.ok):
                 print("  calendar not saved: add the GIST_TOKEN secret (see README)")
                 return False
             try:
@@ -141,6 +154,17 @@ class Store:
                 (LOCAL_PRIVATE / n).write_text(t)
         self.dirty = {}
         return True
+
+
+def find_gh():
+    """The GitHub CLI, if installed and logged in (Mac only, never in CI)."""
+    import shutil
+    if os.environ.get("GITHUB_ACTIONS"):
+        return None
+    for c in [os.environ.get("GH_BIN"), shutil.which("gh"), *sorted(HERE.glob(".tools/gh_*/bin/gh"))]:
+        if c and Path(c).exists():
+            return str(c)
+    return None
 
 
 # ----------------------------- catalogue + rating --------------------------

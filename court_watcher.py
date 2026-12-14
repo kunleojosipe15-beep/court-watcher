@@ -811,6 +811,41 @@ def cal_entry(b):
                                    "score", "km", "address", "book_url")}
 
 
+def project_options(req, today, cands=None):
+    """{future date: [(rank, block), ...] best first} for dates of `req` that
+    aren't on sale yet, from this week's timetable for the same weekday."""
+    ctx = Ctx.get()
+    visible = [today + dt.timedelta(days=i) for i in range(planner.BETTER_OPEN_DAYS + 1)]
+    start = today + dt.timedelta(days=planner.BETTER_OPEN_DAYS + 1)
+    future = planner.req_dates(req, start, planner.req_end(req, today))
+    cands = [v for v in (cands or ctx.cands(req)) if v["system"] == "better"][:12]
+    out = {}
+    for wd in sorted({dt.date.fromisoformat(d).weekday() for d in future}):
+        ref = next(d.isoformat() for d in visible if d.weekday() == wd)
+        dates_wd = [d for d in future if dt.date.fromisoformat(d).weekday() == wd]
+        rule = {ref: (planner.req_window(req, dates_wd[0]), req.get("hours", 2))}
+
+        def project(v):
+            try:
+                return v, list(scan_better(v, [ref], rule, any_status=True))
+            except Exception as e:
+                log(f"  projection error {v['name']}: {e}")
+                return v, []
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            res = list(ex.map(project, cands))
+        options = []
+        for v, blocks in res:
+            for b in blocks:
+                b.update(score=v["score"], km=v["km"],
+                         address=f"{v['name']}, {v.get('postcode', '')}".strip(", "))
+                options.append((planner.block_rank(b, req), b))
+        options.sort(key=lambda x: -x[0])
+        for d in dates_wd:
+            if options:
+                out[d] = [(rk, dict(b, date=d, book_url=None)) for rk, b in options]
+    return out
+
+
 def refresh_projections(force=False):
     """Suggestions for dates not on sale yet (e.g. February): Better's
     timetable repeats weekly, so take this week's sessions for the same
@@ -821,43 +856,15 @@ def refresh_projections(force=False):
     if not force and last and dt.datetime.fromisoformat(last) > now_london() - dt.timedelta(hours=20):
         return
     today = now_london().date()
-    visible = [today + dt.timedelta(days=i) for i in range(planner.BETTER_OPEN_DAYS + 1)]
     by_date = {}
     for req in ctx.reqs:
-        start = today + dt.timedelta(days=planner.BETTER_OPEN_DAYS + 1)
-        future = planner.req_dates(req, start, planner.req_end(req, today))
-        if not future:
-            continue
-        cands = [v for v in ctx.cands(req) if v["system"] == "better"][:12]
-        for wd in sorted({dt.date.fromisoformat(d).weekday() for d in future}):
-            ref = next(d.isoformat() for d in visible if d.weekday() == wd)
-            dates_wd = [d for d in future if dt.date.fromisoformat(d).weekday() == wd]
-            rule = {ref: (planner.req_window(req, dates_wd[0]), req.get("hours", 2))}
-
-            def project(v):
-                try:
-                    return v, list(scan_better(v, [ref], rule, any_status=True))
-                except Exception as e:
-                    log(f"  projection error {v['name']}: {e}")
-                    return v, []
-            with ThreadPoolExecutor(max_workers=4) as ex:
-                res = list(ex.map(project, cands))
-            options = []
-            for v, blocks in res:
-                for b in blocks:
-                    b.update(score=v["score"], km=v["km"],
-                             address=f"{v['name']}, {v.get('postcode', '')}".strip(", "))
-                    options.append((planner.block_rank(b, req), b))
-            options.sort(key=lambda x: -x[0])
-            if not options:
-                continue
-            for d in dates_wd:
-                top = dict(cal_entry(options[0][1]), date=d, book_url=None)
-                top["alternatives"] = [f"{b['venue']} {b['start']}-{b['end']} (Court Score {b['score']}, "
-                                       f"{b['km']}km)" for _, b in options[1:3]]
-                top["rank"] = options[0][0]
-                if d not in by_date or top["rank"] > by_date[d]["rank"]:
-                    by_date[d] = top
+        for d, options in project_options(req, today).items():
+            top = cal_entry(options[0][1])
+            top["alternatives"] = [f"{b['venue']} {b['start']}-{b['end']} (Court Score {b['score']}, "
+                                   f"{b['km']}km)" for _, b in options[1:3]]
+            top["rank"] = options[0][0]
+            if d not in by_date or top["rank"] > by_date[d]["rank"]:
+                by_date[d] = top
     cal["projected"] = [by_date[d] for d in sorted(by_date)]
     cal["projected_at"] = now_london().isoformat()
     log(f"Suggestions refreshed: {len(cal['projected'])} future dates")
@@ -970,12 +977,19 @@ def run_cloud():
     housekeeping()
 
 
-def cmd_add(text):
+def cmd_add(text, scan=True):
     ctx = Ctx.get()
     r = planner.add_request(ctx.store, text)
     ctx.reqs = planner.load_requests(ctx.store)
     cands = ctx.cands(r)
     log(f"Added request {r['id']} ({len(cands)} venues match)")
+    if not scan:   # save only; the cloud watcher picks it up on its next run
+        refresh_projections(force=True)
+        publish_calendar()
+        print(json.dumps({"added": r, "summary": planner.describe_request(r),
+                          "top_venues": [{"name": v["name"], "score": v["score"], "km": v["km"]}
+                                         for v in cands[:5]]}, indent=1))
+        return
     top = "\n".join(f"{i + 1}. {v['name']} - Court Score {v['score']}, {v['km']}km"
                     for i, v in enumerate(cands[:5])) or "No venues match - try a bigger distance or lower rating."
     report = run_once()
@@ -992,6 +1006,62 @@ def cmd_add(text):
     phone_alert(f"Request {r['id']} added", body, priority="default")
     if not os.environ.get("GITHUB_ACTIONS"):   # the GitHub log is public
         print(body)
+
+
+def cmd_find(text, as_json=False, limit=15):
+    """One-off search (nothing saved, nothing booked): every free option for
+    a plain-English request, ranked, plus suggestions for dates not on sale."""
+    ctx = Ctx.get()
+    req = dict(planner.parse_request(text), id="find")
+    today = now_london().date()
+    cands = ctx.cands(req)
+    free = []
+
+    def run(v):
+        n = BETTER_DAYS_AHEAD if v["system"] == "better" else PLACES_DAYS_AHEAD
+        ds = planner.req_dates(req, today, today + dt.timedelta(days=n))
+        if not ds:
+            return v, []
+        rules = {d: (planner.req_window(req, d), req.get("hours", 2)) for d in ds}
+        scanner = scan_better if v["system"] == "better" else scan_places
+        try:
+            return v, list(scanner(v, ds, rules))
+        except Exception as e:
+            log(f"  error scanning {v['name']}: {e}")
+            return v, []
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        res = list(ex.map(run, [v for v in cands if v["system"] == "better"]))
+    if os.environ.get("FIND_PLACES") == "1":
+        res += [run(v) for v in cands if v["system"] != "better"]
+    for v, blocks in res:
+        for b in blocks:
+            b.update(score=v["score"], km=v["km"])
+            free.append(dict(cal_entry(b), rank=round(planner.block_rank(b, req), 3)))
+    free.sort(key=lambda b: (-b["rank"], b["date"]))
+    later = []
+    for d, options in sorted(project_options(req, today, cands).items())[:10]:
+        rk, b = options[0]
+        later.append(dict(cal_entry(b), rank=round(rk, 3), on_sale=f"{planner.on_sale_at(d):%Y-%m-%d %H:%M}",
+                          alternatives=[f"{x['venue']} {x['start']}-{x['end']}" for _, x in options[1:3]]))
+    result = {"request": planner.describe_request(req).split(": ", 1)[-1], "parsed": req,
+              "venues_considered": [{"name": v["name"], "score": v["score"], "km": v["km"]} for v in cands],
+              "free_now": free[:limit], "not_on_sale_yet": later}
+    if as_json:
+        print(json.dumps(result, indent=1, default=str))
+        return result
+    print(f"Request: {result['request']}")
+    print(f"Venues considered: {len(cands)}")
+    print("\nFree now (best first):" if free else "\nNothing free in the next 7 days.")
+    for b in free[:limit]:
+        d = dt.date.fromisoformat(b["date"])
+        print(f"  {d:%a %d %b} {b['start']}-{b['end']}  {b['venue']} - {b['kind']} ({b['court']})"
+              f"  £{b['price'] or 0:.2f}  Court Score {b['score']}  {b['km']}km\n    {b['book_url']}")
+    if later:
+        print("\nNot on sale yet (likely, from the weekly timetable):")
+        for b in later:
+            d = dt.date.fromisoformat(b["date"])
+            print(f"  {d:%a %d %b} {b['start']}-{b['end']}  {b['venue']} (on sale {b['on_sale']})")
+    return result
 
 
 def cmd_list():
@@ -1027,11 +1097,14 @@ def main():
     g.add_argument("--add", metavar="TEXT", help='new request, e.g. "2 hours on Fridays near Stratford"')
     g.add_argument("--remove", metavar="ID", help="remove a request by id")
     g.add_argument("--list", action="store_true", help="list your requests")
+    g.add_argument("--find", metavar="TEXT", help="one-off search now, nothing saved or booked")
     g.add_argument("--plan", metavar="ID", help="ranked venues for a request")
     g.add_argument("--calendar", action="store_true", help="refresh suggestions and the calendar now")
     g.add_argument("--sync-bookings", action="store_true", help="read your Better bookings into the calendar")
     g.add_argument("--probe-bookings", action="store_true", help="debug: print the bookings page's data shape")
     ap.add_argument("--no-basket", action="store_true", help="alert only, don't add to basket")
+    ap.add_argument("--no-scan", action="store_true", help="with --add: save only, don't scan or book")
+    ap.add_argument("--json", action="store_true", help="machine-readable output (--find, --list, --status)")
     args = ap.parse_args()
     if args.no_basket:
         AUTO_BASKET = False
@@ -1045,15 +1118,26 @@ def main():
         print("sent" if ok else "failed")
         return 0 if ok else 1
     if args.add:
-        return cmd_add(args.add)
+        return cmd_add(args.add, scan=not args.no_scan)
     if args.remove:
-        ok = planner.remove_request(Ctx.get().store, args.remove.strip())
-        Ctx.get().store.save()
+        ctx = Ctx.get()
+        ok = planner.remove_request(ctx.store, args.remove.strip())
+        if ok:   # drop that request's suggestions from the calendar
+            ctx.reqs = planner.load_requests(ctx.store)
+            refresh_projections(force=True)
+            ctx.cal["free"] = []
+        publish_calendar()
         phone_alert("Court request removed" if ok else "No such request",
                     f"Request {args.remove}", priority="default")
         print("removed" if ok else "not found")
         return 0
+    if args.find:
+        cmd_find(args.find, as_json=args.json)
+        return 0
     if args.list:
+        if args.json:
+            print(json.dumps(Ctx.get().store.get_json("requests.json", planner.DEFAULT_REQUESTS), indent=1))
+            return 0
         return cmd_list()
     if args.plan:
         return cmd_plan(args.plan)

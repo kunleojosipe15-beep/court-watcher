@@ -25,9 +25,19 @@ Use the `/court-*` skills in `.claude/skills/`.
 .venv/bin/python court_watcher.py --plan weekends       # ranked venues for a request
 .venv/bin/python court_watcher.py --calendar            # refresh suggestions + publish calendar
 .venv/bin/python court_watcher.py --check               # what the watcher would match now (no booking)
+.venv/bin/python court_watcher.py --push-site           # send courts to the website (needs SITE_URL + SITE_SYNC_KEY env)
 ```
 GitHub CLI: `.tools/gh_2.105.0_macOS_arm64/bin/gh` (logged in, scopes: repo, workflow, gist).
 Trigger a cloud run with `gh workflow run court-watcher.yml -R kunleojosipe15-beep/court-watcher -f action="check now"`.
+
+## Website link (FULLCOURT LONDON)
+- The website (a Netlify site, kept outside this repo in `fullcourt-london/`) shows the courts in Organiser → Courts.
+  After each cloud run, `push_site()` POSTs courts (with address, phone and website), venue ranking and requests to
+  `SITE_URL/api/courts-sync` with header `x-sync-key: SITE_SYNC_KEY`. These are GitHub secrets, and the site needs the same key
+  as `COURTS_SYNC_KEY`. It never logs the payload.
+- `--find` results come in priority order: `book_now` (on sale now), then `provisional` (held in the basket first,
+  then dates not on sale yet). Each one carries `address`, `phone`, `website` and `venue_page`. Contacts live in
+  `venues.json` (`contact_source`). Leave a phone empty rather than guessing.
 
 ## Rules
 - **Privacy:** the repo and its Actions logs are public. Never put the gist id or URL, the ntfy topic, the user's

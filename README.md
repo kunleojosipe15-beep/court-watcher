@@ -85,3 +85,8 @@ Calendar apps re-check subscribed calendars on their own schedule: iPhone roughl
 - If auto-basket fails, the run keeps a screenshot under **Artifacts** for 7 days.
 - On your Mac: `.venv/bin/python court_watcher.py --check` lists what's free right now.
   Without `GIST_ID` set, private files go to a local `private/` folder.
+
+## Website link (optional)
+To show courts in the FULLCOURT website's organiser page (Organiser → Courts), add two repo secrets:
+`SITE_URL` (the site's address) and `SITE_SYNC_KEY` (the same long random key as the site's `COURTS_SYNC_KEY`).
+Every cloud run then sends booked, in-basket, free and suggested courts with addresses, phones and websites.

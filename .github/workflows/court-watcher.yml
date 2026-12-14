@@ -63,6 +63,8 @@ jobs:
           BETTER_PASSWORD: ${{ secrets.BETTER_PASSWORD }}
           GIST_ID: ${{ secrets.GIST_ID }}
           GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+          SITE_URL: ${{ secrets.SITE_URL }}
+          SITE_SYNC_KEY: ${{ secrets.SITE_SYNC_KEY }}
           HEADLESS: "1"
           ACTION: ${{ inputs.action }}
           TEXT: ${{ inputs.text }}

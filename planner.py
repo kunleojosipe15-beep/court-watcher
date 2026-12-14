@@ -325,6 +325,85 @@ def _clock(h, m, ap, other_ap=None):
     return f"{h:02d}:{m:02d}"
 
 
+_MON = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+
+
+def _day(d, mon, today):
+    i = [m[:3] for m in MONTHS].index(mon[:3])
+    y = today.year + (1 if i + 1 < today.month else 0)
+    return dt.date(y, i + 1, int(d))
+
+
+def _parse_dates(s, r, today):
+    """Time frame -> r["dates"] / r["from"]+r["to"]. Returns `s` with the date
+    words blanked out, so "from 15 Dec" isn't read as a 3pm start.
+    Understands: 2027-02-06, 14 Feb, 15-20 Dec, 15 Dec to 10 Jan,
+    between 1 and 14 Feb, February, today, tomorrow, this/next week(end),
+    this/next month, next 10 days / next 3 weeks."""
+    blank = lambda m: " " * (m.end() - m.start())
+    span = lambda a, b: r.update({"from": a.isoformat(), "to": b.isoformat()})
+    sep = r"\s*(?:-|to|until|till|through|and)\s*"
+    # ranges first
+    m = re.search(rf"(20\d\d-\d\d-\d\d){sep}(20\d\d-\d\d-\d\d)", s)
+    if m:
+        span(*sorted([dt.date.fromisoformat(m.group(1)), dt.date.fromisoformat(m.group(2))]))
+        return s[:m.start()] + blank(m) + s[m.end():]
+    m = re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MON}{sep}(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MON}\b", s)
+    if m:
+        a, b = _day(m.group(1), m.group(2), today), _day(m.group(3), m.group(4), today)
+        if b < a:
+            b = b.replace(year=b.year + 1)
+        span(a, b)
+        return s[:m.start()] + blank(m) + s[m.end():]
+    m = re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?{sep}(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MON}\b", s)
+    if m:
+        span(_day(m.group(1), m.group(3), today), _day(m.group(2), m.group(3), today))
+        return s[:m.start()] + blank(m) + s[m.end():]
+    # relative frames
+    wk = today - dt.timedelta(days=today.weekday())
+    rel = [
+        (r"\btoday\b", today, today), (r"\btomorrow\b", today + dt.timedelta(1), today + dt.timedelta(1)),
+        (r"\bthis weekend\b", wk + dt.timedelta(5), wk + dt.timedelta(6)),
+        (r"\bnext weekend\b", wk + dt.timedelta(12), wk + dt.timedelta(13)),
+        (r"\bthis week\b", today, wk + dt.timedelta(6)),
+        (r"\bnext week\b", wk + dt.timedelta(7), wk + dt.timedelta(13)),
+        (r"\bthis month\b", today, dt.date(today.year + (today.month == 12), today.month % 12 + 1, 1) - dt.timedelta(1)),
+    ]
+    for pat, a, b in rel:
+        m = re.search(pat, s)
+        if m:
+            span(a, b)
+            return s[:m.start()] + blank(m) + s[m.end():]
+    m = re.search(r"\b(?:next|in the next|over the next|within the next)\s+(\d+)\s*(days?|weeks?)\b", s)
+    if m:
+        n = int(m.group(1)) * (7 if m.group(2).startswith("w") else 1)
+        span(today, today + dt.timedelta(days=n))
+        return s[:m.start()] + blank(m) + s[m.end():]
+    if re.search(r"\bnext month\b", s):
+        y, mo = today.year + (today.month == 12), today.month % 12 + 1
+        span(dt.date(y, mo, 1), dt.date(y + (mo == 12), mo % 12 + 1, 1) - dt.timedelta(1))
+        return re.sub(r"\bnext month\b", "          ", s)
+    # single dates / months
+    iso = re.findall(r"\b(20\d\d-\d\d-\d\d)\b", s)
+    if iso:
+        r["dates"] = sorted(set(iso))
+        return re.sub(r"\b20\d\d-\d\d-\d\d\b", "          ", s)
+    days = [m for m in re.finditer(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MON}\b", s)]
+    if days:
+        r["dates"] = sorted({_day(m.group(1), m.group(2), today).isoformat() for m in days})
+        for m in days:
+            s = s[:m.start()] + blank(m) + s[m.end():]
+        return s
+    for i, mon in enumerate(MONTHS):
+        m = re.search(rf"\b({mon}|{mon[:3]})\b", s)
+        if m:
+            y = today.year + (1 if i + 1 < today.month else 0)
+            span(dt.date(y, i + 1, 1), dt.date(y + (i == 11), (i + 1) % 12 + 1, 1) - dt.timedelta(days=1))
+            return s[:m.start()] + blank(m) + s[m.end():]
+    return s
+
+
+
 def parse_request(text, today=None):
     """Plain English -> request dict, e.g.
     'court for 2 hours on Fridays 6pm-10pm near Stratford within 8km rating 3.8 in February'."""
@@ -351,6 +430,8 @@ def parse_request(text, today=None):
         days |= {"Mon", "Tue", "Wed", "Thu", "Fri"}
     if days:
         r["days"] = [d for d in DAYS if d in days]
+
+    s = _parse_dates(s, r, today)
 
     m = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|to|until)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", s)
     if m and not re.match(r"\d{4}", s[m.start():m.start() + 4]):
@@ -387,22 +468,6 @@ def parse_request(text, today=None):
     if re.search(r"\b(suggest(ions)? only|just suggest|don'?t (book|basket)|no basket)\b", s):
         r["auto_basket"] = False
 
-    iso = re.findall(r"\b(20\d\d-\d\d-\d\d)\b", s)
-    if iso:
-        r["dates"] = sorted(set(iso))
-    else:
-        for i, mon in enumerate(MONTHS):
-            if re.search(rf"\b({mon}|{mon[:3]})\b", s):
-                # "14 feb" -> that date; "february" -> the whole month
-                y = today.year + (1 if i + 1 < today.month else 0)
-                m = re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{mon}|{mon[:3]})\b", s)
-                if m:
-                    r["dates"] = [dt.date(y, i + 1, int(m.group(1))).isoformat()]
-                else:
-                    first = dt.date(y, i + 1, 1)
-                    last = (dt.date(y + (i == 11), (i + 1) % 12 + 1, 1) - dt.timedelta(days=1))
-                    r["from"], r["to"] = first.isoformat(), last.isoformat()
-                break
     if r.get("dates") is None and not r.get("days") and not r.get("from"):
         r["days"] = list(DAYS)
     r.setdefault("max_km", 10 if r.get("near") or not r.get("venues") else 40)

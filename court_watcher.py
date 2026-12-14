@@ -927,6 +927,58 @@ def publish_calendar():
         log("Calendar updated")
 
 
+def court_types(v):
+    """['full', 'half', ...] for a catalogue venue (Better lists slugs, Battersea a dict of names)."""
+    acts = v.get("activities") or []
+    names = acts.values() if isinstance(acts, dict) else acts
+    return sorted({t for n in names for t in ("full", "half", "single") if t in n.lower()})
+
+
+def push_site():
+    """Send courts, venue ranking and requests to the FULLCOURT website's
+    organiser dashboard (Organiser -> Courts). Needs SITE_URL and SITE_SYNC_KEY
+    (GitHub secrets in the cloud). Nothing here is printed to the log."""
+    import urllib.request
+    base, key = os.environ.get("SITE_URL", "").rstrip("/"), os.environ.get("SITE_SYNC_KEY", "")
+    if not base or not key:
+        return False
+    ctx = Ctx.get()
+    today = now_london().date().isoformat()
+    on_sale = lambda d: f"{planner.on_sale_at(d):%a %d %b %H:%M}"
+    courts = []
+    for kind, src in (("booked", "confirmed"), ("provisional", "provisional"), ("free", "free"), ("suggestion", "projected")):
+        for e in ctx.cal.get(src, []):
+            if e.get("date", "") < today:
+                continue
+            c = venue_contact(e.get("venue", ""))
+            courts.append({"kind": kind, "date": e["date"], "start": e["start"], "end": e["end"], "venue": e.get("venue", ""),
+                           "court": e.get("court") or "", "courtType": e.get("kind") or "", "price": e.get("price"),
+                           "score": e.get("score"), "km": e.get("km"), "address": c["address"] or e.get("address") or "",
+                           "phone": c["phone"], "website": c["website"], "venuePage": c["venue_page"],
+                           "url": BETTER_BASKET if kind == "provisional" else (e.get("book_url") or ""),
+                           "onSale": on_sale(e["date"]) if kind == "suggestion" else "",
+                           "added": e.get("added", ""), "alternatives": e.get("alternatives", [])})
+    req = ctx.reqs[0] if ctx.reqs else planner.DEFAULT_REQUESTS[0]
+    venues = [{"name": v["name"], "score": v["score"], "km": v["km"], "rating": v.get("rating"), "reviews": v.get("reviews") or 0,
+               "source": v.get("rating_source") or "", "courts": court_types(v)}
+              for v in ctx.cands(dict(req, max_km=40))[:15]]
+    run = os.environ.get("GITHUB_RUN_ID")
+    payload = {"generatedAt": now_london().isoformat(), "source": "court-watcher", "courts": courts, "venues": venues,
+               "requests": [planner.describe_request(r) for r in ctx.reqs],
+               "health": {"lastRun": now_london().isoformat(), "bookingsSyncedAt": ctx.cal.get("synced_at") or "",
+                          "runUrl": f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{run}" if run else ""}}
+    rq = urllib.request.Request(f"{base}/api/courts-sync", data=json.dumps(payload, default=str).encode(), method="POST",
+                                headers={"content-type": "application/json", "x-sync-key": key, "user-agent": "court-watcher"})
+    try:
+        with urllib.request.urlopen(rq, timeout=30) as r:
+            n = json.loads(r.read() or b"{}").get("courts")
+        log(f"Website updated ({n} courts)")
+        return True
+    except Exception as e:
+        log(f"website sync failed: {getattr(e, 'code', '') or type(e).__name__}")
+        return False
+
+
 def housekeeping(sync=True):
     """Suggestions, booking sync and calendar publish - outside the 10pm race."""
     try:
@@ -941,6 +993,7 @@ def housekeeping(sync=True):
         except Exception as e:
             log(f"booking sync error: {e}")
     publish_calendar()
+    push_site()
 
 
 def run_cloud():
@@ -1008,18 +1061,31 @@ def cmd_add(text, scan=True):
         print(body)
 
 
+def venue_contact(name):
+    """Address, phone, website and booking page for a venue (from venues.json)."""
+    v = next((x for x in Ctx.get().cat if x["name"] == name), {})
+    return {"address": v.get("address") or v.get("postcode") or "", "phone": v.get("phone") or "",
+            "website": v.get("website") or "", "venue_page": v.get("booking_url") or ""}
+
+
 def cmd_find(text, as_json=False, limit=15):
-    """One-off search (nothing saved, nothing booked): every free option for
-    a plain-English request, ranked, plus suggestions for dates not on sale."""
+    """One-off search (nothing saved, nothing booked) for a plain-English
+    request or time frame. Results come in priority order:
+      1. book_now     - free and on sale right now (pay on Better to confirm)
+      2. provisional  - already held in your basket, then dates that aren't on
+                        sale yet (the watcher can hold these when they open)
+    Every result carries the venue's address, phone, website and booking link."""
     ctx = Ctx.get()
     req = dict(planner.parse_request(text), id="find")
     today = now_london().date()
+    last = planner.req_end(req, today)
+    wanted = set(planner.req_dates(req, today, last))
     cands = ctx.cands(req)
     free = []
 
     def run(v):
         n = BETTER_DAYS_AHEAD if v["system"] == "better" else PLACES_DAYS_AHEAD
-        ds = planner.req_dates(req, today, today + dt.timedelta(days=n))
+        ds = planner.req_dates(req, today, min(last, today + dt.timedelta(days=n)))
         if not ds:
             return v, []
         rules = {d: (planner.req_window(req, d), req.get("hours", 2)) for d in ds}
@@ -1036,31 +1102,65 @@ def cmd_find(text, as_json=False, limit=15):
     for v, blocks in res:
         for b in blocks:
             b.update(score=v["score"], km=v["km"])
-            free.append(dict(cal_entry(b), rank=round(planner.block_rank(b, req), 3)))
+            free.append(dict(cal_entry(b), rank=round(planner.block_rank(b, req), 3),
+                             status="Book now", **venue_contact(b["venue"])))
     free.sort(key=lambda b: (-b["rank"], b["date"]))
+
+    held = [dict(e, status="Provisional - in your basket, pay to confirm", **venue_contact(e["venue"]))
+            for e in sorted(ctx.cal["provisional"], key=lambda e: (e["date"], e["start"]))
+            if e["date"] in wanted]
+    booked = [dict(e, status="Booked", **venue_contact(e["venue"]))
+              for e in ctx.cal["confirmed"] if e["date"] in wanted]
+    taken = {e["date"] for e in held + booked}
+    mine = {(e["date"], e["start"], e["venue"]) for e in held + booked}
+    free = [b for b in free if (b["date"], b["start"], b["venue"]) not in mine]
     later = []
-    for d, options in sorted(project_options(req, today, cands).items())[:10]:
+    for d, options in sorted(project_options(req, today, cands).items())[:31]:
+        if d in taken:
+            continue
         rk, b = options[0]
         later.append(dict(cal_entry(b), rank=round(rk, 3), on_sale=f"{planner.on_sale_at(d):%Y-%m-%d %H:%M}",
-                          alternatives=[f"{x['venue']} {x['start']}-{x['end']}" for _, x in options[1:3]]))
+                          status="Provisional - opens later, can be held when it goes on sale",
+                          alternatives=[f"{x['venue']} {x['start']}-{x['end']}" for _, x in options[1:3]],
+                          **venue_contact(b["venue"])))
     result = {"request": planner.describe_request(req).split(": ", 1)[-1], "parsed": req,
               "venues_considered": [{"name": v["name"], "score": v["score"], "km": v["km"]} for v in cands],
-              "free_now": free[:limit], "not_on_sale_yet": later}
+              "already_booked": booked, "book_now": free[:limit], "provisional": held + later}
     if as_json:
         print(json.dumps(result, indent=1, default=str))
         return result
+
+    def contact_lines(b):
+        bits = [b["address"], b["phone"] and f"tel {b['phone']}"]
+        out = "    " + " | ".join(x for x in bits if x)
+        links = (("Book", b.get("book_url")), ("Website", b["website"])) if b.get("book_url") else \
+            (("Venue bookings", b["venue_page"]), ("Website", b["website"]))
+        for label, u in links:
+            if u:
+                out += f"\n    {label}: {u}"
+        return out
+
     print(f"Request: {result['request']}")
     print(f"Venues considered: {len(cands)}")
-    print("\nFree now (best first):" if free else "\nNothing free in the next 7 days.")
+    for b in booked:
+        print(f"\nAlready booked: {b['date']} {b['start']}-{b['end']} {b['venue']}")
+    print("\n1) BOOK NOW (on sale, best first):" if free else "\n1) BOOK NOW: nothing free and on sale in this time frame.")
     for b in free[:limit]:
         d = dt.date.fromisoformat(b["date"])
         print(f"  {d:%a %d %b} {b['start']}-{b['end']}  {b['venue']} - {b['kind']} ({b['court']})"
-              f"  £{b['price'] or 0:.2f}  Court Score {b['score']}  {b['km']}km\n    {b['book_url']}")
-    if later:
-        print("\nNot on sale yet (likely, from the weekly timetable):")
-        for b in later:
-            d = dt.date.fromisoformat(b["date"])
-            print(f"  {d:%a %d %b} {b['start']}-{b['end']}  {b['venue']} (on sale {b['on_sale']})")
+              f"  £{b['price'] or 0:.2f}  Court Score {b['score']}  {b['km']}km")
+        print(contact_lines(b))
+    if held or later:
+        print("\n2) PROVISIONAL:")
+    for b in held:
+        d = dt.date.fromisoformat(b["date"])
+        print(f"  {d:%a %d %b} {b['start']}-{b['end']}  {b['venue']} - in your basket, pay to confirm")
+        print(contact_lines(b))
+    for b in later:
+        d = dt.date.fromisoformat(b["date"])
+        print(f"  {d:%a %d %b} {b['start']}-{b['end']}  {b['venue']} - {b['kind']}  £{b['price'] or 0:.2f}"
+              f"  (goes on sale {b['on_sale']})")
+        print(contact_lines(b))
     return result
 
 
@@ -1147,6 +1247,7 @@ def main():
     g.add_argument("--plan", metavar="ID", help="ranked venues for a request")
     g.add_argument("--calendar", action="store_true", help="refresh suggestions and the calendar now")
     g.add_argument("--sync-bookings", action="store_true", help="read your Better bookings into the calendar")
+    g.add_argument("--push-site", action="store_true", help="send courts to the website's organiser page (needs SITE_URL + SITE_SYNC_KEY)")
     g.add_argument("--dashboard-data", metavar="FILE", help="write the dashboard snapshot (Mac only)")
     g.add_argument("--probe-bookings", action="store_true", help="debug: print the bookings page's data shape")
     ap.add_argument("--no-basket", action="store_true", help="alert only, don't add to basket")
@@ -1192,7 +1293,11 @@ def main():
         return cmd_plan(args.plan)
     if args.calendar:
         refresh_projections(force=True)
-        return publish_calendar()
+        publish_calendar()
+        push_site()
+        return 0
+    if args.push_site:
+        return 0 if push_site() else 1
     if args.sync_bookings or args.probe_bookings:
         sync_bookings(probe=args.probe_bookings)
         return publish_calendar()

@@ -11,6 +11,8 @@ Use the `/court-*` skills in `.claude/skills/`.
 - `venues.json`: London venues (Better + Battersea) with location, court types and review ratings.
 - `watcher_state.json`: dates already handled. It's public, and CI commits to it often, so always `git pull --rebase` first.
 - `.github/workflows/court-watcher.yml`: schedule + "Run workflow" form (add/list/remove requests, calendar, bookings).
+- `dashboard/index.html`: the private dashboard page (a claude.ai artifact). It reads `data.json`, which comes from
+  `--dashboard-data` and is published beside it, never committed. `private/dashboard_slug` holds the artifact's slug.
 - `private/`: gitignored. `private/gist_id` points the Mac at the secret gist, which holds `requests.json`,
   `settings.json` (home area), `calendar-state.json` and `court-calendar.ics`.
 

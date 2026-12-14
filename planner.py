@@ -306,7 +306,7 @@ def describe_request(r):
     extra += f", Court Score {r['min_rating']}+" if r.get("min_rating") else ""
     extra += f", {r['prefer']} first" if r.get("prefer") else ""
     extra += "" if r.get("auto_basket", True) else ", suggest only"
-    return f"[{r['id']}] {r.get('label', '')}: {r.get('hours', 2)}h, {days} {t}{span}{where}{extra}"
+    return f"[{r['id']}] {r.get('label', '')}: {r.get('hours', 2)}h, {' '.join(x for x in (days, t) if x)}{span}{where}{extra}"
 
 
 MONTHS = ["january", "february", "march", "april", "may", "june", "july",

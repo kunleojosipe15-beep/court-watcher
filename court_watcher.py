@@ -1064,6 +1064,52 @@ def cmd_find(text, as_json=False, limit=15):
     return result
 
 
+def cmd_dashboard_data(out):
+    """Snapshot for the private dashboard page (Mac only): calendar, requests,
+    venue ranking, recent cloud runs. Written to `out` (keep it out of git)."""
+    import subprocess
+    ctx = Ctx.get()
+    today = now_london().date()
+    events = []
+    for e in sorted(planner.calendar_events(ctx.cal, today), key=lambda e: (e["date"], e["start"])):
+        kind = {"c": "booked", "p": "provisional"}.get(e["uid"][0], "free" if "Free now" in e["title"] else "suggestion")
+        events.append({"date": e["date"], "start": e["start"], "end": e["end"], "kind": kind,
+                       "venue": e["title"].split(": ", 1)[-1].replace(" (pay to confirm)", ""),
+                       "details": e.get("description", ""), "url": e.get("url") or ""})
+    req_main = ctx.reqs[0] if ctx.reqs else planner.DEFAULT_REQUESTS[0]
+    venues = [{"name": v["name"], "score": v["score"], "km": v["km"], "rating": v.get("rating"),
+               "reviews": v.get("reviews"), "source": v.get("rating_source"), "area": v.get("area"),
+               "courts": sorted({("Full" if "full" in a.lower() else "Single" if "single" in a.lower() else "Half")
+                                 for a in (v["activities"] if isinstance(v["activities"], list)
+                                           else v["activities"].values())})}
+              for v in planner.candidates(dict(req_main, max_km=40, min_rating=0, venues=None),
+                                          ctx.cat, ctx.settings)]
+    gh = planner.find_gh()
+    runs, secrets = [], []
+    if gh:
+        repo = ["-R", "kunleojosipe15-beep/court-watcher"]
+        try:
+            r = subprocess.run([gh, "run", "list", *repo, "-w", "court-watcher.yml", "-L", "8", "--json",
+                                "status,conclusion,createdAt,event,databaseId"],
+                               capture_output=True, text=True, timeout=30)
+            runs = json.loads(r.stdout or "[]")
+            r = subprocess.run([gh, "secret", "list", *repo, "--json", "name"], capture_output=True, text=True, timeout=30)
+            secrets = [x["name"] for x in json.loads(r.stdout or "[]")]
+        except Exception as e:
+            log(f"  couldn't read GitHub runs: {e}")
+    state = load_state()
+    data = {"generated": now_london().isoformat(timespec="minutes"), "home": ctx.settings.get("home"),
+            "events": events,
+            "requests": [planner.describe_request(r) for r in ctx.store.get_json("requests.json", [])],
+            "venues": venues, "runs": runs,
+            "gist_token": "GIST_TOKEN" in secrets, "synced_at": ctx.cal.get("synced_at"),
+            "nightly": state.get("nightly", {}),
+            "links": {"basket": BETTER_BASKET, "bookings": "https://myaccount.better.org.uk/bookings/upcoming",
+                      "actions": "https://github.com/kunleojosipe15-beep/court-watcher/actions/workflows/court-watcher.yml"}}
+    Path(out).write_text(json.dumps(data, indent=1))
+    log(f"Dashboard data: {len(events)} events, {len(venues)} venues -> {out}")
+
+
 def cmd_list():
     reqs = Ctx.get().store.get_json("requests.json", planner.DEFAULT_REQUESTS)
     body = "\n".join(planner.describe_request(r) for r in reqs) or "No requests."
@@ -1101,6 +1147,7 @@ def main():
     g.add_argument("--plan", metavar="ID", help="ranked venues for a request")
     g.add_argument("--calendar", action="store_true", help="refresh suggestions and the calendar now")
     g.add_argument("--sync-bookings", action="store_true", help="read your Better bookings into the calendar")
+    g.add_argument("--dashboard-data", metavar="FILE", help="write the dashboard snapshot (Mac only)")
     g.add_argument("--probe-bookings", action="store_true", help="debug: print the bookings page's data shape")
     ap.add_argument("--no-basket", action="store_true", help="alert only, don't add to basket")
     ap.add_argument("--no-scan", action="store_true", help="with --add: save only, don't scan or book")
@@ -1131,6 +1178,8 @@ def main():
                     f"Request {args.remove}", priority="default")
         print("removed" if ok else "not found")
         return 0
+    if args.dashboard_data:
+        return cmd_dashboard_data(args.dashboard_data)
     if args.find:
         cmd_find(args.find, as_json=args.json)
         return 0
